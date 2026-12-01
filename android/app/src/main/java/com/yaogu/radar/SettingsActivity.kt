@@ -63,6 +63,13 @@ class SettingsActivity : Activity() {
         etNdays.setText(strat.optInt("high_ndays", 30).toString())
         // 自选股同步源：手机拉取电脑端 /api/watchlist 的地址（留空＝只用手机本地）
         etWatchSrc.setText(cfg.optString("watch_source", ""))
+        // 老配置可能缺这三个键（早期版本没写），缺失时按电脑端口径补默认值，避免静默退回旧策略
+        val swVol = findViewById<CheckBox>(R.id.sw_vol)
+        val swNewHigh = findViewById<CheckBox>(R.id.sw_newhigh)
+        val cbMainOnly = findViewById<CheckBox>(R.id.cb_main_only)
+        swVol.isChecked = strat.optBoolean("t1_volume_lt_t2", false)
+        swNewHigh.isChecked = strat.optBoolean("require_new_high", false)
+        cbMainOnly.isChecked = strat.optBoolean("only_main_board", true)
         cbSt.isChecked = cfg.optBoolean("exclude_st", true)
         cbBj.isChecked = cfg.optBoolean("exclude_bj", true)
         swSound.isChecked = (cfg.optJSONObject("notify")?.optBoolean("sound", true) ?: true)
@@ -100,15 +107,20 @@ class SettingsActivity : Activity() {
                 require(dl < dh) { "深水下限必须小于上限" }
                 require(ndays in 5..120) { "新高天数需在 5~120 之间" }
 
-                val out = JSONObject()
+                // 关键：在「读到的原配置」上改，而不是从空白 JSONObject 重建。
+                // 之前是重建，于是所有没在这个函数里写出的新键（require_new_high / only_main_board …）
+                // 都会被丢掉，手机端就悄悄退回旧口径，与电脑端跑出不一样的候选。
+                val out = JSONObject(cfg.toString())
                 out.put("interval_seconds", interval)
                 out.put("data_dir", "data_mobile")
                 out.put("timezone", "Asia/Shanghai")
                 out.put("web", JSONObject().put("enabled", true).put("host", "127.0.0.1")
                     .put("port", 8311).put("token", ""))
-                val st = JSONObject()
+                val st = JSONObject(strat.toString())
                 st.put("t1_gain_min_pct", gain)
-                st.put("t1_volume_lt_t2", true)
+                st.put("t1_volume_lt_t2", swVol.isChecked)
+                st.put("require_new_high", swNewHigh.isChecked)
+                st.put("only_main_board", cbMainOnly.isChecked)
                 st.put("high_ndays", ndays)
                 st.put("t1_amount_min_yi", amount)
                 st.put("t_open_pct_range", org.json.JSONArray().put(ml).put(mh))

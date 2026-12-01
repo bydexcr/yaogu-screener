@@ -328,6 +328,9 @@ class MobileEngine:
             "pool_size": len(self.pool), "interval": self.cfg.get("interval_seconds", 30),
             # 空池时说清楚原因，别把"数据没到"说成"条件未命中"
             "pool_note": self._pool_note(),
+            # 口径说明：手机端只用 T-1 涨停池 ∪ 炸板池做种子（见 pool_mobile.py），
+            # 电脑端是本地全市场日线扫描。候选数量不同是正常的，页面上要标出来。
+            "pool_source": "T-1 涨停池 ∪ 炸板池",
             "pool_seeds": (getattr(self, "pool_diag", {}) or {}).get("seeds", 0),
             "pool_missing": (getattr(self, "pool_diag", {}) or {}).get("missing", 0),
             # 当前相位的真实节奏（集合竞价 10s / 连续竞价 interval / 收盘后 300s），

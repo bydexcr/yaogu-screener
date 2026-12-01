@@ -374,6 +374,36 @@
                 android:textColor="@color/text"
                 android:textSize="13sp" />
 
+            <CheckBox
+                android:id="@+id/sw_vol"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:buttonTint="@color/accent"
+                android:text="要求 T-1 缩量（电脑端默认关）"
+                android:textColor="@color/text"
+                android:textSize="13sp" />
+
+            <CheckBox
+                android:id="@+id/sw_newhigh"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:buttonTint="@color/accent"
+                android:text="要求创 30 日新高（电脑端默认关）"
+                android:textColor="@color/text"
+                android:textSize="13sp" />
+
+            <CheckBox
+                android:id="@+id/cb_main_only"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:buttonTint="@color/accent"
+                android:text="只做主板（电脑端默认开）"
+                android:textColor="@color/text"
+                android:textSize="13sp" />
+
             <Switch
                 android:id="@+id/sw_sound"
                 android:layout_width="match_parent"

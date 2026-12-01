@@ -413,7 +413,7 @@ footer{
       </div>
 
       <div class="card">
-        <h2 id="candTitle">候选池 <span class="tick">已通过 T-1 条件，实时显示 T 日开盘 / 现价；点击卡片看全部指标</span></h2>
+        <h2 id="candTitle">候选池 <span class="tick" id="poolSrc">已通过 T-1 条件，实时显示 T 日开盘 / 现价；点击卡片看全部指标</span></h2>
         <div class="tbl">
         <table class="cand">
           <thead><tr>
@@ -853,7 +853,8 @@ async function refresh(){
     if(titleEl){
       titleEl.innerHTML = rmode
         ? `盘中命中复盘 · ${esc(rv.date||'')} <span class="tick">（共 ${rv.hits.length} 只 · 点卡片看详情）</span>`
-        : `候选池 <span class="tick">(已通过 T-1 条件，实时显示 T 日开盘/现价；悬停题材看涨停原因)</span>`;
+        : `候选池 <span class="tick">(已通过 T-1 条件，实时显示 T 日开盘/现价；悬停题材看涨停原因)` +
+        (st.pool_source ? ` · 来源：${esc(st.pool_source)}` : '') + `</span>`;
     }
     if(rmode){
       $("#cand").innerHTML=rv.hits.map(h=>{
