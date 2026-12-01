@@ -102,6 +102,37 @@
     }
   }
 
+  // 手机同步地址：电脑端监听局域网时会生成令牌，这里把一整行可直接粘贴的 URL 显示出来
+  function initSyncInfo() {
+    var hint = document.getElementById('syncHint');
+    var btn = document.getElementById('syncCopy');
+    if (!hint || !btn) return;
+    var url = '';
+    fetch('/api/sync-info', { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!d || d.ok === false) throw new Error((d && d.error) || '接口异常');
+        url = (d.urls || [])[0] || '';
+        if (!url) { hint.textContent = '没取到局域网地址（电脑可能只监听本机）'; return; }
+        hint.textContent = url + (d.token ? '（含访问令牌）' : '');
+      })
+      .catch(function (e) { hint.textContent = '读取失败：' + (e.message || '未知'); });
+    btn.addEventListener('click', function () {
+      if (!url) return;
+      var done = function () { btn.textContent = '已复制'; setTimeout(function () { btn.textContent = '复制'; }, 1600); };
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(url).then(done, done);
+        } else {
+          var ta = document.createElement('textarea');
+          ta.value = url; document.body.appendChild(ta); ta.select();
+          try { document.execCommand('copy'); } catch (ignore) {}
+          document.body.removeChild(ta); done();
+        }
+      } catch (ignore) { done(); }
+    });
+  }
+
   function initSheet() {
     var btn = document.getElementById('settingsBtn');
     var mask = document.getElementById('settingsMask');
@@ -152,6 +183,7 @@
   function init() {
     apply(fromQuery() || stored());
     initSheet();
+    initSyncInfo();
     initNativeBridge();
     if (wantSheet) openSheet(true);
   }

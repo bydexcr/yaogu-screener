@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """
 pool_mobile.py —— 安卓版候选池构建（不依赖 DuckDB）
-思路：先用「T-1 涨停池 ∪ 炸板池」做种子（覆盖绝大多数妖股），
+思路：先用「T-1 涨停池 ∪ 炸板池」做种子（覆盖绝大多数妖股）；
+     若配置了电脑地址，再向电脑要 /api/state.candidates 补「涨 8% 但没涨停」的票，
      再对每只种子拉近 40 根日K，复用 PC 版 strategy.evaluate_stock 判定 C1~C4，
      并合并涨停池标签（连板/封板时间/封单/题材）与评分。
 """
@@ -10,6 +11,8 @@ from __future__ import annotations
 import json
 import os
 import sys
+import urllib.parse
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -56,9 +59,47 @@ def _bars_to_daily(items: List[dict], until_date: str) -> List[DailyBar]:
     return bars
 
 
+def _http_json(url: str, timeout: float = 4.0) -> dict:
+    """取远端 JSON；失败抛异常（调用方决定降级）。测试里可直接替换本函数。"""
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def pc_seeds(src: str, t1_date: str, timeout: float = 4.0):
+    """向电脑端要候选池，返回 (seeds, note)。
+
+    note: no_source / ok / date_mismatch / unreachable:<错误类型>
+    seeds: [{"thscode","name"}]，电脑端已过 C1（T-1 涨幅 >8%）与 ST/北交所过滤
+    """
+    src = (src or "").strip()
+    if not src:
+        return [], "no_source"
+    if not src.startswith(("http://", "https://")):
+        src = "http://" + src
+    # 允许 'http://ip:8311?token=xxx'：电脑端监听局域网时会自动生成令牌
+    parts = urllib.parse.urlsplit(src)
+    token = (urllib.parse.parse_qs(parts.query).get("token") or [""])[0]
+    base = urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/"), "", ""))
+    q = {"token": token} if token else {}
+    url = base + "/api/state" + (("?" + urllib.parse.urlencode(q)) if q else "")
+    try:
+        d = _http_json(url, timeout=timeout)
+    except Exception as e:                      # noqa: BLE001  网络/解析失败都降级
+        return [], "unreachable:%s" % type(e).__name__
+    if (d.get("t1_date") or "") != t1_date:     # 电脑还在跑上一交易日：绝不能用
+        return [], "date_mismatch"
+    out = []
+    for c in (d.get("candidates") or []):
+        code = (c.get("thscode") or "").strip()
+        if code:
+            out.append({"thscode": code, "name": c.get("name") or code})
+    return out, "ok"
+
+
 def build_pool(t1_date: str, t2_date: str, strat: dict, cache_dir: Path,
                force: bool = False, exclude_st: bool = True,
-               exclude_bj: bool = True, diag: Optional[Dict[str, object]] = None) -> List[Candidate]:
+               exclude_bj: bool = True, diag: Optional[Dict[str, object]] = None,
+               remote_source: str = "") -> List[Candidate]:
     """构建并缓存候选池；返回 Candidate 列表（按评分降序）。
 
     diag（可选出参）：写入 seeds / missing / reason，供上层把"为什么 0 只"讲清楚。
@@ -102,6 +143,21 @@ def build_pool(t1_date: str, t2_date: str, strat: dict, cache_dir: Path,
         code = it.get("thscode")
         if code and code not in seeds:
             seeds[code] = {"name": it.get("name") or code, "is_st": False}
+    # 电脑端补种子：覆盖「涨 8% 但没涨停」的票（手机端自己扫不到）
+    pc_list, pc_note = pc_seeds(remote_source, t1_date) if remote_source else ([], "no_source")
+    added_pc = 0
+    for it in pc_list:
+        code = it["thscode"]
+        if code not in seeds:
+            seeds[code] = {"name": it["name"], "is_st": False}
+            added_pc += 1
+    d["pc_seeds"] = added_pc
+    d["pc_note"] = pc_note
+    if added_pc:
+        print("[种子] 电脑端补入 %d 只（全市场 >8%% 覆盖）" % added_pc, flush=True)
+    elif remote_source and pc_note != "ok":
+        print("[种子] 电脑端补种子失败：%s（退回涨停池种子）" % pc_note, flush=True)
+
     d["seeds"] = len(seeds)
     if not seeds:
         # T-1 涨停池/炸板池都是空的：多半是数据还没发布，下一轮重试

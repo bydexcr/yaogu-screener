@@ -74,6 +74,81 @@ def test_short_history_is_skipped_silently(monkeypatch, tmp_path, capsys):
     assert "种子缺日K 0 只" in capsys.readouterr().out
 
 
+# ---------------------------------------------------------------- 电脑端补种子
+def _patch_http(monkeypatch, payload=None, exc=None):
+    calls = []
+
+    def fake(url, timeout=4.0):
+        calls.append(url)
+        if exc:
+            raise exc
+        return payload
+
+    monkeypatch.setattr(PM, "_http_json", fake)
+    return calls
+
+
+def test_pc_seeds_no_source():
+    assert PM.pc_seeds("", "2026-11-30") == ([], "no_source")
+    assert PM.pc_seeds("   ", "2026-11-30") == ([], "no_source")
+
+
+def test_pc_seeds_ok(monkeypatch):
+    _patch_http(monkeypatch, {"t1_date": "2026-11-30",
+                              "candidates": [{"thscode": "600519.SH", "name": "贵州茅台"},
+                                             {"thscode": "000858.SZ", "name": "五粮液"}]})
+    seeds, note = PM.pc_seeds("192.168.1.10:8311", "2026-11-30")
+    assert note == "ok"
+    assert [s["thscode"] for s in seeds] == ["600519.SH", "000858.SZ"]
+
+
+def test_pc_seeds_date_mismatch(monkeypatch):
+    """电脑还在跑别的交易日：绝不能用（否则混进上一日的候选）。"""
+    _patch_http(monkeypatch, {"t1_date": "2026-11-27", "candidates": [{"thscode": "600519.SH"}]})
+    assert PM.pc_seeds("http://127.0.0.1:8311", "2026-11-30") == ([], "date_mismatch")
+
+
+def test_pc_seeds_unreachable(monkeypatch):
+    _patch_http(monkeypatch, exc=OSError("connection refused"))
+    seeds, note = PM.pc_seeds("http://127.0.0.1:8311", "2026-11-30")
+    assert seeds == [] and note.startswith("unreachable:")
+
+
+def test_build_pool_merges_pc_seeds(monkeypatch, tmp_path):
+    """电脑端候选里「没涨停」的票要能进入手机端候选池。"""
+    _patch_http(monkeypatch, {"t1_date": "2025-06-03",
+                              "candidates": [{"thscode": "000858.SZ", "name": "五粮液"}]})
+    fake = FakeApi()
+    monkeypatch.setattr(PM, "api", fake)
+    diag = {}
+    PM.build_pool("2025-06-03", "2025-06-04", {}, tmp_path, diag=diag,
+                  remote_source="http://127.0.0.1:8311")
+    assert "000858.SZ" in fake.calls          # 电脑补的种子被拉过日K
+    assert diag["pc_note"] == "ok"
+    assert diag["pc_seeds"] == 1
+
+
+def test_build_pool_falls_back_without_pc(monkeypatch, tmp_path):
+    _patch_http(monkeypatch, exc=OSError("boom"))
+    fake = FakeApi()
+    monkeypatch.setattr(PM, "api", fake)
+    diag = {}
+    PM.build_pool("2025-06-03", "2025-06-04", {}, tmp_path, diag=diag,
+                  remote_source="http://127.0.0.1:8311")
+    assert diag["pc_note"].startswith("unreachable:")
+    assert diag["pc_seeds"] == 0
+    assert sorted(fake.calls) == ["300750.SZ", "600000.SH", "830799.BJ"]   # 仍是涨停池那三只
+
+
+def test_build_pool_does_not_call_pc_when_not_configured(monkeypatch, tmp_path):
+    calls = _patch_http(monkeypatch, {"t1_date": "2025-06-03", "candidates": []})
+    monkeypatch.setattr(PM, "api", FakeApi())
+    diag = {}
+    PM.build_pool("2025-06-03", "2025-06-04", {}, tmp_path, diag=diag)
+    assert calls == []                        # 没配地址就不发请求
+    assert diag["pc_note"] == "no_source"
+
+
 def test_empty_cache_is_ignored(monkeypatch, tmp_path):
     """空池缓存不可信（T-1 数据没发布时会写下空文件）→ 必须忽略并重建。"""
     cache = tmp_path / "pool_2025-06-03.json"

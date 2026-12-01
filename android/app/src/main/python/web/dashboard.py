@@ -28,6 +28,8 @@ from urllib.parse import parse_qs, urlparse
 WEB_DIR = Path(__file__).resolve().parent
 _STATE_MARK = "window.__DSH_STATE__ = null;"
 # 最近的服务端错误（/api/diag 可查；App 端没有控制台时也能自救）
+_ACTIVE_DASHBOARD = None          # 最近启动的 Dashboard，用于读实际端口
+_TOKEN_HOLDER: dict = {}          # {"token": 自动生成的访问令牌}（供 /api/sync-info 用）
 _ERRORS: deque = deque(maxlen=20)
 
 
@@ -215,11 +217,37 @@ def _watch_source(engine) -> str:
     return src.rstrip("/")
 
 
+def _split_source(src: str):
+    """把 'http://ip:8311?token=abc' 拆成 ('http://ip:8311', 'abc')。"""
+    import urllib.parse as _up
+    s = (src or "").strip()
+    if not s:
+        return "", ""
+    if not s.startswith(("http://", "https://")):
+        s = "http://" + s
+    parts = _up.urlsplit(s)
+    token = ""
+    if parts.query:
+        q = _up.parse_qs(parts.query)
+        token = (q.get("token") or [""])[0]
+    base = _up.urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/"), "", ""))
+    return base, token
+
+
 def _remote_watch(src: str, qs: dict, timeout: float = 4.0):
-    """请求电脑端的 /api/watchlist；失败返回 None（调用方决定降级方式）。"""
+    """请求电脑端的 /api/watchlist；失败返回 None（调用方决定降级方式）。
+
+    src 可带 ?token=xxx（电脑端监听局域网时会自动生成令牌）。
+    """
     import urllib.parse as _up
     import urllib.request as _ur
-    url = src + "/api/watchlist?" + _up.urlencode(qs)
+    base, token = _split_source(src)
+    if not base:
+        return None
+    q = dict(qs or {})
+    if token:
+        q["token"] = token
+    url = base + "/api/watchlist?" + _up.urlencode(q)
     try:
         with _ur.urlopen(url, timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8"))
@@ -529,6 +557,37 @@ def api_hits(days: int = 30) -> dict:
     return hit_log.build(days=days)
 
 
+def api_sync_info() -> dict:
+    """给手机端用的同步信息：局域网地址 + 令牌 + 可直接粘贴的一整行 URL。"""
+    import socket
+    port = 8311
+    try:
+        srv = getattr(_ACTIVE_DASHBOARD, "port", None) if _ACTIVE_DASHBOARD else None
+        port = int(srv or port)
+    except Exception:
+        pass
+    ips = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip not in ips and not ip.startswith("127."):
+                ips.append(ip)
+    except Exception:
+        pass
+    if not ips:                       # 兜底：连一个外部地址看出口 IP（不实际发包）
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("192.0.2.1", 9))
+            ips.append(s.getsockname()[0])
+            s.close()
+        except Exception:
+            pass
+    token = _TOKEN_HOLDER.get("token", "") or ""
+    urls = ["http://%s:%d%s" % (ip, port, ("?token=" + token) if token else "") for ip in ips]
+    return {"ok": True, "port": port, "token": token, "ips": ips, "urls": urls,
+            "hint": "把其中一行填到手机 App 的设置 →「自选股同步（电脑地址）」"}
+
+
 def api_holdings(state_json_fn=None) -> dict:
     """持仓深度分析：15:00 后对「自选里标记持有 + 已填成本价」的股票做完整分析。"""
     mod = _load_stock_module("holdings")
@@ -717,6 +776,9 @@ class _Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/diag"):
             self._json(self._safe(api_diag))
             return
+        if path.startswith("/api/sync-info"):
+            self._json(self._safe(api_sync_info))
+            return
         if path.startswith("/api/holdings"):
             self._json(self._safe(api_holdings, self._state_fn))
             return
@@ -900,6 +962,9 @@ class Dashboard:
         self._httpd.dashboard_state = self.get_state
         self._httpd.dashboard_html = page_html
         self._httpd.dashboard_token = self.token
+        global _ACTIVE_DASHBOARD
+        _ACTIVE_DASHBOARD = self
+        _TOKEN_HOLDER["token"] = self.token or ""
         self._httpd.dashboard_engine = self.engine
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._thread.start()

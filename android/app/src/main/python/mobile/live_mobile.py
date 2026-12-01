@@ -119,7 +119,8 @@ class MobileEngine:
                                   self.data_dir, force=force,
                                   exclude_st=bool(self.cfg.get("exclude_st", True)),
                                   exclude_bj=bool(self.cfg.get("exclude_bj", True)),
-                                  diag=diag)
+                                  diag=diag,
+                                  remote_source=str(self.cfg.get("watch_source") or ""))
         self.pool_diag = diag
         self.pool_key = self.t1_date
         if not self.pool:
@@ -328,9 +329,8 @@ class MobileEngine:
             "pool_size": len(self.pool), "interval": self.cfg.get("interval_seconds", 30),
             # 空池时说清楚原因，别把"数据没到"说成"条件未命中"
             "pool_note": self._pool_note(),
-            # 口径说明：手机端只用 T-1 涨停池 ∪ 炸板池做种子（见 pool_mobile.py），
-            # 电脑端是本地全市场日线扫描。候选数量不同是正常的，页面上要标出来。
-            "pool_source": "T-1 涨停池 ∪ 炸板池",
+            # 口径说明：候选来源随「电脑是否连上」变化，页面上要标出来
+            "pool_source": self._pool_source(),
             "pool_seeds": (getattr(self, "pool_diag", {}) or {}).get("seeds", 0),
             "pool_missing": (getattr(self, "pool_diag", {}) or {}).get("missing", 0),
             # 当前相位的真实节奏（集合竞价 10s / 连续竞价 interval / 收盘后 300s），
@@ -355,6 +355,17 @@ class MobileEngine:
             "errors": res.get("errors", []),
             "candidates": res.get("candidates", [c.to_dict() for c in self.pool]),
         }
+
+    def _pool_source(self) -> str:
+        """候选来源的人话描述（电脑补种子成功 / 失败 / 未配置）。"""
+        diag = getattr(self, "pool_diag", {}) or {}
+        note = diag.get("pc_note") or ""
+        added = int(diag.get("pc_seeds") or 0)
+        if note == "ok":
+            return "电脑候选 ∪ T-1 涨停池/炸板池" + ("（电脑补入 %d 只）" % added if added else "")
+        if not str(self.cfg.get("watch_source") or "").strip():
+            return "T-1 涨停池 ∪ 炸板池（未配置电脑地址，缺少全市场 >8% 覆盖）"
+        return "T-1 涨停池 ∪ 炸板池（电脑未连：%s）" % (note or "未知")
 
     def _pool_note(self) -> str:
         """空候选池的原因说明（有候选时为空串）。"""
