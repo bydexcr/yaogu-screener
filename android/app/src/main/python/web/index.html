@@ -387,6 +387,8 @@ footer{
     <div class="bar-meta">更新 <b id="upts">-</b> · 每 <b id="intv">30</b>s · 第 <b id="cyc">-</b> 轮</div>
   </div>
 
+  <div class="err rd-err" id="errs" hidden></div>
+
   <div class="warnbar" id="warnbar" style="display:none">
     本地行情数据未就绪（缺 T-1 日线）：正在自动重试同步，页面保持在线，同步完成后自动恢复扫描。
   </div>
@@ -409,7 +411,6 @@ footer{
 
         <div class="subhead">深水低吸命中 <span class="tick">T 日低开 −15%~−10%，比主栏更深，可单独跟踪</span></div>
         <div id="deeps"></div>
-        <div class="err" id="errs"></div>
       </div>
 
       <div class="card">
@@ -790,7 +791,13 @@ async function refresh(){
     // 「每 X s」显示引擎当前相位的真实节奏，它同时决定前端下一轮轮询间隔
     $("#intv").textContent=(st.next_refresh ?? st.interval ?? "-");
     pollMs = cadenceMs(st);
-    $("#errs").textContent=(st.errors&&st.errors.length? st.errors[st.errors.length-1]:"");
+    const _e = (st.errors&&st.errors.length)? String(st.errors[st.errors.length-1]) : "";
+    const _errBox = $("#errs");
+    if(_errBox){
+      _errBox.hidden = !_e;
+      _errBox.title = _e;
+      _errBox.textContent = _e.length > 150 ? _e.slice(0, 150) + "…" : _e;
+    }
     // 情绪面板
     const sg=st.sentiment;
     const sc=$("#senti");

@@ -2202,6 +2202,13 @@ body.rd footer {
   body.rd .card { padding: 16px; border-radius: 18px; }
 }
 
+/* 顶部系统提示条：快照过期/降级等运营信息，不再塞进「深水低吸」区块里 */
+.rd-err {
+  margin: 0 0 10px; padding: 7px 12px; border-radius: 10px;
+  font-size: 11.5px; line-height: 1.6; color: #a45b00;
+  background: rgba(255, 176, 32, .08); border: 1px solid rgba(255, 176, 32, .25);
+}
+
 /* ===== review.css ===== */
 /* ============================================================
    复盘页（/review）—— 结构对齐复盘设计稿：
