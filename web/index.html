@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light" id="metaColorScheme">
 <meta name="theme-color" content="#f7f5f1" id="metaThemeColor">
-<title>大A小散 · 妖股雷达</title>
+<title>大A小散 · 选股</title>
 <script>window.__DSH_STATE__ = null;</script>
 <style>
 /* ============================================================
@@ -267,7 +267,7 @@ table.cand tr.hit-row.broken{background:rgba(199, 119, 0, .08);box-shadow:inset 
 
 /* ---------- 弹窗（手机端底部抽屉） ---------- */
 .modal-mask{
-  position:fixed;inset:0;z-index:80;background:rgba(255, 255, 255, .88);
+  position:fixed;inset:0;z-index:600;background:rgba(255, 255, 255, .88);
   -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
   display:flex;align-items:flex-end;justify-content:center;
 }
@@ -363,7 +363,7 @@ footer{
 <aside class="side" id="appSide"></aside>
   <div class="rd-head">
     <div>
-      <h1>妖股雷达</h1>
+      <h1>选股</h1>
       <div class="rd-sub">
         <span class="badge" id="phase">-</span>
         <span class="badge" id="src">-</span>
@@ -401,32 +401,8 @@ footer{
   </div>
 
   <main>
-    <div class="cols">
-      <div class="card" id="hitcard">
-        <h2>低开命中时间线 <span class="tick">T 日低开 −10%~−3%</span></h2>
-        <div id="timeline"><div class="empty">暂无命中</div></div>
-
-        <div class="subhead">承接 / 走弱动态 <span class="tick">承接 = 收复开盘价；走弱 = 较开盘再跌 3% 或逼近昨收 −9%</span></div>
-        <div id="evs"></div>
-
-        <div class="subhead">深水低吸命中 <span class="tick">T 日低开 −15%~−10%，比主栏更深，可单独跟踪</span></div>
-        <div id="deeps"></div>
-      </div>
-
-      <div class="card">
-        <h2 id="candTitle">候选池 <span class="tick" id="poolSrc">已通过 T-1 条件，实时显示 T 日开盘 / 现价；点击卡片看全部指标</span></h2>
-        <div class="tbl">
-        <table class="cand">
-          <thead><tr>
-            <th>代码</th><th>名称</th><th>评分</th><th>成色</th><th>题材</th>
-            <th>T-1涨幅</th><th>T-1额(亿)</th><th>量比</th>
-            <th>今日开盘</th><th>开盘涨幅</th><th>最新价</th><th>现涨幅</th><th>状态</th>
-          </tr></thead>
-          <tbody id="cand"></tbody>
-        </table>
-        </div>
-      </div>
-    </div>
+    <!-- 三个策略各占一张长条卡，点击卡片弹出该策略的完整内容 -->
+    <div class="strat-cards" id="stratCards"></div>
 
     <div class="sf" id="sfcard" style="display:none">
       <div class="card">
@@ -810,6 +786,8 @@ async function refresh(){
     } else { sc.style.display="none"; }
     // 板块资金矩阵（v1.4）
     renderSectorFlow(st.sector_flow);
+    // 策略长条卡
+    renderStratCards(st);
     // 命中时间线
     const hs=st.hits||[];
     const [lo,hi]=st.open_range||[-8,-5];
@@ -954,9 +932,197 @@ document.addEventListener("visibilitychange",()=>{
   else if(!window.__DSH_STATE__){ tick(); }      // 回到前台立刻补一次
 });
 
+
+// ============================================================================
+// 多策略：长条卡 + 弹窗
+//   st.strategies 由引擎给出（低吸反包 / 炸板回封 / 板块资金先行）；
+//   老引擎没有这个字段时退回单卡（用 st.candidates / st.hits 组装）。
+// ============================================================================
+let STRAT_CACHE = [];
+let STRAT_OPEN = "";
+
+function stratList(st){
+  if(st && Array.isArray(st.strategies) && st.strategies.length) return st.strategies;
+  // 兼容：老引擎
+  return [{
+    id:"low_open", name:"低吸反包",
+    logic:"T-1 涨停/大涨，T 日恐慌低开 → 开盘低吸，赌日内修复",
+    cond:"T-1 涨幅 >8% 或涨停", trigger:"T 日低开", exit:"日内收盘 / −3% 止损",
+    data:"全市场日线", accent:"hit",
+    pool_size:(st.candidates||[]).length, hit_count:(st.hits||[]).length,
+    deep_count:(st.deep_hits||[]).length, pool:st.candidates||[], hits:st.hits||[],
+    unavailable:""
+  }];
+}
+
+function stratCard(s){
+  const hits=(s.hits||[]).slice(-3).reverse();
+  const hitTxt = hits.length
+    ? hits.map(h=>`<span class="sc-hit"><b>${esc(h.name||h.thscode)}</b> 开盘 ${h.open_pct==null?"—":fmt(h.open_pct,2)+"%"}</span>`).join("")
+    : `<span class="sc-hit dim">今日暂无命中</span>`;
+  const metrics = [
+    ["候选", s.pool_size],
+    ["命中", s.hit_count],
+    s.id==="low_open" ? ["深水", s.deep_count] : null,
+    s.id==="low_open" ? ["承接", s.confirm] : null,
+    s.id==="low_open" ? ["走弱", s.broken] : null,
+  ].filter(Boolean).map(([k,v])=>`<span class="sc-m"><i>${k}</i><b>${v ?? 0}</b></span>`).join("");
+  const bad = s.unavailable
+    ? `<span class="sc-off" title="${esc(s.unavailable)}">数据暂不可用</span>` : "";
+  return `<article class="strat-card ${esc(s.accent||"")}" data-strat="${esc(s.id)}" tabindex="0">
+    <div class="sc-main">
+      <div class="sc-top">
+        <span class="sc-name">${esc(s.name)}</span>
+        <span class="sc-logic">${esc(s.logic||"")}</span>
+        ${bad}
+      </div>
+      <div class="sc-line">
+        <span class="sc-k">选股</span><span class="sc-v">${esc(s.cond||"—")}</span>
+        <span class="sc-k">触发</span><span class="sc-v">${esc(s.trigger||"—")}</span>
+      </div>
+      <div class="sc-hits">${hitTxt}</div>
+    </div>
+    <div class="sc-side">
+      <div class="sc-metrics">${metrics}</div>
+      <span class="sc-open">详情 ›</span>
+    </div>
+  </article>`;
+}
+
+function renderStratCards(st){
+  STRAT_CACHE = stratList(st);
+  const box = document.getElementById("stratCards");
+  if(!box) return;
+  box.innerHTML = STRAT_CACHE.map(stratCard).join("");
+  // 规则块（低吸反包弹窗顶部）
+  const lo = STRAT_CACHE.find(s=>s.id==="low_open");
+  const rulesEl = document.getElementById("low_openRules");
+  if(lo && rulesEl) rulesEl.innerHTML = stratRules(lo);
+  // 已打开的弹窗跟着更新
+  if(STRAT_OPEN) renderStratSection(STRAT_OPEN);
+}
+
+function stratRules(s){
+  const rows = [["选股条件", s.cond], ["T 日触发", s.trigger], ["卖出 / 止损", s.exit],
+                ["数据来源", s.data]].filter(r=>r[1]);
+  return rows.map(([k,v])=>`<div class="sr-row"><span class="sr-k">${esc(k)}</span><span class="sr-v">${esc(v)}</span></div>`).join("");
+}
+
+function stratHitLine(h){
+  return `<div class="event"><span class="time">${esc(String(h.hit_time||"").slice(11)||"—")}</span>
+    <span class="nm hl">${esc(h.name||h.thscode)}</span><span class="tick">${esc(h.thscode||"")}</span>
+    <span class="tick">T-1 ${fmt(h.t1_pct,2)}%</span>
+    <span class="up">开盘 ${fmt(h.open_pct,2)}%</span>
+    <span class="tick">现价 ${fmt(h.last_price,2)} (${fmt(h.last_pct,2)}%)</span></div>`;
+}
+
+function stratTable(s){
+  const isBreak = s.id==="limit_break";
+  const isLead  = s.id==="sector_lead";
+  const rows = (s.pool||[]).map(c=>{
+    const x = c.extra || {};
+    const extra = isBreak
+      ? `<td>${esc(String(x.open_times ?? "—"))}</td><td>${esc(x.first_time || "—")}</td>`
+      : isLead ? `<td>${esc(x.sector || c.sector || "—")}</td><td>${fmt(x.sector_net_yi,1)}</td>` : "";
+    const stTxt = c.hit ? `<b style="color:var(--hit)">已触发</b>` : "<span class='tick'>待触发</span>";
+    return `<tr data-code="${esc(c.thscode)}">
+      <td>${esc(c.thscode)}</td><td><b>${esc(c.name)}</b></td>
+      <td>${fmt(c.t1_pct,2)}%</td><td>${fmt(c.t1_amount_yi,1)}</td>${extra}
+      <td>${fmt(c.open_price,2)}</td><td>${c.open_pct==null?"—":fmt(c.open_pct,2)+"%"}</td>
+      <td>${fmt(c.last_price,2)}</td><td>${fmt(c.last_pct,2)}%</td><td>${stTxt}</td></tr>`;
+  }).join("");
+  const head = isBreak
+    ? `<th>代码</th><th>名称</th><th>T-1涨幅</th><th>T-1额(亿)</th><th>开板</th><th>首封</th><th>今开</th><th>开盘%</th><th>最新</th><th>现涨%</th><th>状态</th>`
+    : isLead
+      ? `<th>代码</th><th>名称</th><th>T-1涨幅</th><th>T-1额(亿)</th><th>板块</th><th>净买(亿)</th><th>今开</th><th>开盘%</th><th>最新</th><th>现涨%</th><th>状态</th>`
+      : `<th>代码</th><th>名称</th><th>T-1涨幅</th><th>T-1额(亿)</th><th>今开</th><th>开盘%</th><th>最新</th><th>现涨%</th><th>状态</th>`;
+  const hits = (s.hits||[]).slice(-12).reverse().map(stratHitLine).join("");
+  const empty = (s.pool||[]).length ? rows : `<tr><td colspan="11"><div class="empty">${
+    s.unavailable ? esc(s.unavailable) : "今日无符合条件的股票"}</div></td></tr>`;
+  return `<div class="strat-rules">${stratRules(s)}</div>
+    <div class="subhead">命中时间线</div>
+    <div>${hits || `<div class="empty">今日暂无命中</div>`}</div>
+    <div class="subhead">候选池（${(s.pool||[]).length} 只）</div>
+    <div class="tbl"><table class="cand"><thead><tr>${head}</tr></thead><tbody>${empty}</tbody></table></div>`;
+}
+
+function renderStratSection(id){
+  const s = STRAT_CACHE.find(x=>x.id===id);
+  document.querySelectorAll("#stratBody .strat-sec").forEach(sec=>{
+    sec.hidden = sec.getAttribute("data-sec") !== id;
+  });
+  if(!s) return;
+  const title = document.getElementById("stratTitle");
+  if(title) title.textContent = `${s.name}　候选 ${s.pool_size ?? 0} · 命中 ${s.hit_count ?? 0}`;
+  if(id === "low_open") return;              // 低吸反包用原有 DOM，避免重复渲染
+  const sec = document.querySelector(`#stratBody .strat-sec[data-sec="${id}"]`);
+  if(sec) sec.innerHTML = stratTable(s);
+}
+
+function openStrat(id){
+  const m = document.getElementById("stratModal");
+  if(!m) return;
+  STRAT_OPEN = id;
+  renderStratSection(id);
+  m.hidden = false;
+  void m.offsetWidth;
+  m.classList.add("anim-in");
+  setTimeout(()=>m.classList.remove("anim-in"), 260);
+}
+
+function closeStrat(){
+  const m = document.getElementById("stratModal");
+  if(m) m.hidden = true;
+  STRAT_OPEN = "";
+}
+
+document.addEventListener("click", function(e){
+  const card = e.target.closest && e.target.closest(".strat-card");
+  if(card){ openStrat(card.getAttribute("data-strat")); return; }
+  if(e.target.id === "stratClose" || e.target.id === "stratModal"){ closeStrat(); }
+});
+document.addEventListener("keydown", function(e){
+  if(e.key === "Escape" && STRAT_OPEN) closeStrat();
+  const card = document.activeElement;
+  if((e.key === "Enter" || e.key === " ") && card && card.classList && card.classList.contains("strat-card")){
+    e.preventDefault();
+    openStrat(card.getAttribute("data-strat"));
+  }
+});
+
 if(window.__DSH_STATE__){ refresh(); document.title+=" · 快照"; }
 else { tick(); }
 </script>
+  <div class="modal-mask" id="stratModal" hidden>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="stratTitle">
+      <div class="modal-head"><span id="stratTitle">-</span><button class="modal-close" id="stratClose">✕</button></div>
+      <div class="strat-body" id="stratBody">
+        <section class="strat-sec" data-sec="low_open">
+          <div class="strat-rules" id="low_openRules"></div>
+          <div class="subhead">低开命中时间线</div>
+          <div id="timeline"><div class="empty">暂无命中</div></div>
+          <div class="subhead">承接 / 走弱动态 <span class="tick">承接 = 收复开盘价；走弱 = 较开盘再跌 3% 或逼近昨收 −9%</span></div>
+          <div id="evs"></div>
+          <div class="subhead">深水低吸命中 <span class="tick">T 日低开 −15%~−10%，比主栏更深</span></div>
+          <div id="deeps"></div>
+          <div class="subhead" id="candTitle">候选池</div>
+          <div class="tbl">
+            <table class="cand">
+              <thead><tr>
+                <th>代码</th><th>名称</th><th>评分</th><th>成色</th><th>题材</th>
+                <th>T-1涨幅</th><th>T-1额(亿)</th><th>量比</th>
+                <th>今日开盘</th><th>开盘涨幅</th><th>最新价</th><th>现涨幅</th><th>状态</th>
+              </tr></thead>
+              <tbody id="cand"></tbody>
+            </table>
+          </div>
+        </section>
+        <section class="strat-sec" data-sec="limit_break" hidden></section>
+        <section class="strat-sec" data-sec="sector_lead" hidden></section>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-mask" id="candModal" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="mTitle">
       <div class="modal-head"><span id="mTitle">-</span><button class="modal-close" id="mClose">✕</button></div>

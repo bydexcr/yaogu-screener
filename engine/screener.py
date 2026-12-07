@@ -35,6 +35,8 @@ BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 
 from strategy import (Candidate, CycleResult, DailyBar, apply_cond5,  # noqa: E402
+                      apply_trigger, evaluate_limit_break, evaluate_sector_lead,
+                      STRATEGIES, strategy_meta,
                       enrich_with_limit_pool, evaluate_stock, intraday_flags)
 from datasource.base import SourceError  # noqa: E402
 from datasource.hithink_source import HithinkSource  # noqa: E402
@@ -113,7 +115,11 @@ class ScreenerEngine:
         self.name_map: Dict[str, str] = {}
         self.calendar: List[str] = []          # 升序 YYYY-MM-DD
         self.t_date = ""; self.t1_date = ""; self.t2_date = ""
-        self.pool: List[Candidate] = []
+        self.pool: List[Candidate] = []          # 低吸反包（兼容既有逻辑）
+        self.pools: dict = {}                    # {策略id: [Candidate]} 全策略
+        self.strategy_hits: dict = {}            # {策略id: [命中记录]}
+        self._strat_hit_sets: dict = {}          # {策略id: set(代码)} 去重
+        self.pool_notes: dict = {}               # {策略id: 不可用原因}
         self.pool_key = ""
         self.offline = False                   # 回放模式（as-of）
         self.cycle_no = 0
@@ -229,13 +235,19 @@ class ScreenerEngine:
         if not force and cache.exists():
             try:
                 data = json.loads(cache.read_text(encoding="utf-8"))
-                if data.get("t1_date") == self.t1_date:
+                if data.get("t1_date") == self.t1_date and data.get("pools") is not None:
                     self.pool = [Candidate(**e) for e in data.get("candidates", [])]
+                    self.pools = {k: [Candidate(**e) for e in v]
+                                  for k, v in (data.get("pools") or {}).items()}
+                    self.pools.setdefault("low_open", self.pool)
                     self.pool_key = self.t1_date
                     self._reset_day_state()
-                    print(f"[缓存] 候选池 {len(self.pool)} 只来自 {cache.name}", flush=True)
+                    print(f"[缓存] 候选池 {len(self.pool)} 只（三策略共 {sum(len(v) for v in self.pools.values())} 只）"
+                          f"来自 {cache.name}", flush=True)
                     self.refresh_pool_tags()
                     return True
+                if data.get("t1_date") == self.t1_date:
+                    print("[缓存] 旧格式缓存（无多策略池），重新扫描", flush=True)
             except Exception as e:
                 print(f"[警告] 候选池缓存读取失败({e})，重新扫描", flush=True)
         # 全市场扫描窗口
@@ -268,8 +280,12 @@ class ScreenerEngine:
         self.pool_key = self.t1_date
         self._reset_day_state()
         self.refresh_pool_tags()
+        self.pools = {"low_open": self.pool}
+        self._build_extra_pools(bars_map)
         cache.write_text(json.dumps(
-            {"t1_date": self.t1_date, "candidates": [c.to_dict() for c in self.pool]},
+            {"t1_date": self.t1_date,
+             "candidates": [c.to_dict() for c in self.pool],
+             "pools": {k: [c.to_dict() for c in v] for k, v in self.pools.items()}},
             ensure_ascii=False), encoding="utf-8")
         self._write_pool_csv()
         print(f"[结果] C1~C4 候选 {len(self.pool)} 只 (T-1={self.t1_date})", flush=True)
@@ -279,6 +295,92 @@ class ScreenerEngine:
                   f"{c.limit_up_time:>6} 封单{c.seal_money_yi if c.seal_money_yi is not None else 0:>6.1f}亿 "
                   f"T-1涨幅{c.t1_pct:+.2f}% 额{c.t1_amount_yi:.1f}亿 量比{c.volume_ratio:.2f}", flush=True)
         return True
+
+    def _bars_from_rows(self, rows) -> list:
+        return [DailyBar(date=r.date, open=r.open, high=r.high, low=r.low,
+                         close=r.close, volume=r.volume, amount=r.amount) for r in rows]
+
+    def _build_extra_pools(self, bars_map) -> None:
+        """构建「炸板回封」与「板块资金先行」两个策略池（复用同一次全市场日线）。
+
+        任一策略的数据源不可用时，池留空并把原因记在 self.pool_notes 里，
+        页面据此显示「该策略数据暂不可用」，而不是显示 0 只当作"没机会"。
+        """
+        notes = getattr(self, "pool_notes", None)
+        if notes is None:
+            notes = self.pool_notes = {}
+        excl_st = bool(self.cfg.get("exclude_st", True))
+        excl_bj = bool(self.cfg.get("exclude_bj", True))
+
+        # ---- S2 炸板回封 ----
+        pool = []
+        try:
+            bk = self.hs.limit_break_pool_map(self.t1_date)
+        except SourceError as e:
+            bk = {}
+            notes["limit_break"] = f"炸板池获取失败：{e}"
+        for code, info in bk.items():
+            rows = bars_map.get(code)
+            name = self.name_map.get(code)
+            if not rows or not name:
+                continue
+            cand = evaluate_limit_break(
+                self._bars_from_rows(rows), code, name, self.t1_date, self.t2_date,
+                self.strat, break_info=info, exclude_st=excl_st, exclude_bj=excl_bj)
+            if cand:
+                pool.append(cand)
+        pool.sort(key=lambda c: (c.t1_pct, c.t1_amount_yi), reverse=True)
+        self.pools["limit_break"] = pool
+        if bk:
+            notes.pop("limit_break", None)
+            print(f"[策略] 炸板回封：炸板池 {len(bk)} 只 → 候选 {len(pool)} 只", flush=True)
+
+        # ---- S3 板块资金先行 ----
+        pool3 = []
+        sf = getattr(self, "_sf_state", None) or {}
+        res = (sf.get("resonance") or {}).get("q2") or []      # q2 = 资金先行
+        pen = sf.get("penetration") or {}
+        if not res:
+            notes["sector_lead"] = "板块资金矩阵尚未就绪（等后台扫描完成）"
+        # 「资金先行」板块的个股映射：优先用 penetration（字段更全），
+        # 但 penetration 只覆盖 Top N 板块，可能与 q2 零交集 —— 那就退回 q2 自带的个股名反查代码。
+        rev_name = {}
+        for code, nm in self.name_map.items():
+            if nm:
+                rev_name.setdefault(nm, code)
+        seen, seeded, unresolved = set(), 0, 0
+        for sec in res:
+            sname = sec.get("name") or ""
+            codes_sec = [r.get("thscode") for r in (pen.get(sname) or []) if r.get("thscode")]
+            if not codes_sec:
+                codes_sec = []
+                for nm in (sec.get("names") or []):
+                    code = rev_name.get(nm)
+                    if code:
+                        codes_sec.append(code)
+                    else:
+                        unresolved += 1
+            for code in codes_sec:
+                if code in seen:
+                    continue
+                seeded += 1
+                bars = bars_map.get(code)
+                name = self.name_map.get(code)
+                if not bars or not name:
+                    continue
+                cand = evaluate_sector_lead(
+                    self._bars_from_rows(bars), code, name, self.t1_date, self.t2_date,
+                    self.strat, sector_name=sname, sector_info=sec,
+                    exclude_st=excl_st, exclude_bj=excl_bj)
+                if cand:
+                    seen.add(code)
+                    pool3.append(cand)
+        pool3.sort(key=lambda c: c.t1_pct, reverse=True)
+        self.pools["sector_lead"] = pool3
+        if res:
+            notes.pop("sector_lead", None)
+            print(f"[策略] 板块资金先行：资金先行板块 {len(res)} 个 / 映射个股 {seeded} 只"
+                  f"（未识别名字 {unresolved}）→ 候选 {len(pool3)} 只", flush=True)
 
     def refresh_pool_tags(self) -> None:
         """合并 T-1 涨停池标签(连板/封板/题材/封单)并评分排序；接口失败则静默降级。"""
@@ -365,6 +467,38 @@ class ScreenerEngine:
                 print(f"[警告] 板块资金刷新异常: {e}", flush=True)
             time.sleep(interval)
 
+    def _strategy_state(self) -> List[dict]:
+        """页面渲染用的三策略状态：注册表文案 + 各自候选池 + 命中 + 不可用原因。"""
+        pools = self.pools if self.pools else {"low_open": self.pool}
+        notes = getattr(self, "pool_notes", {}) or {}
+        out = []
+        for meta in STRATEGIES:
+            sid = meta.get("id")
+            lst = pools.get(sid) or []
+            if sid == "low_open":
+                hits = self.hits                     # 复用既有命中时间线
+            else:
+                hits = (self.strategy_hits or {}).get(sid) or []
+            out.append({
+                "id": sid,
+                "name": meta.get("name"),
+                "logic": meta.get("logic"),
+                "cond": meta.get("cond"),
+                "trigger": meta.get("trigger"),
+                "exit": meta.get("exit"),
+                "data": meta.get("data"),
+                "accent": meta.get("accent") or "",
+                "pool_size": len(lst),
+                "hit_count": len(hits),
+                "deep_count": len([c for c in lst if c.zone == "deep"]) if sid == "low_open" else 0,
+                "confirm": sum(1 for c in lst if c.sig == "confirm"),
+                "broken": sum(1 for c in lst if c.sig == "broken"),
+                "unavailable": notes.get(sid) or "",
+                "pool": [c.to_dict() for c in lst],
+                "hits": list(hits[-30:]),
+            })
+        return out
+
     def sector_state_min(self) -> dict:
         """看板用精简状态（去掉 150 条 metrics 明细，控制 payload 体积）。"""
         st = dict(self._sf_state or {})
@@ -450,10 +584,11 @@ class ScreenerEngine:
 
     def _collect_quotes(self):
         """统一报价行：离线=本地K线；在线=同花顺快照(+竞价)。返回 (rows, label, missing)。"""
+        all_cands = self._all_candidates()
         if self.offline:
-            raw = self._offline_quotes(self.pool)
+            raw = self._offline_quotes(all_cands)
             rows = {}
-            for cand in self.pool:
+            for cand in all_cands:
                 r = raw.get(cand.thscode)
                 if not r:
                     continue
@@ -461,8 +596,8 @@ class ScreenerEngine:
                 lp = (r["close"] / prev - 1.0) * 100.0 if prev and prev > 0 else None
                 rows[cand.thscode] = {"open": r["open"], "prev": prev,
                                       "last": r["close"], "pct": lp}
-            return rows, "本地回放", len(self.pool) - len(raw)
-        codes = [c.thscode for c in self.pool]
+            return rows, "本地回放", len(all_cands) - len(raw)
+        codes = [c.thscode for c in all_cands]
         qs = self._fetch_quotes(codes)
         hhmm = now_local().strftime("%H:%M")
         if "09:15" <= hhmm <= "09:35":
@@ -473,6 +608,31 @@ class ScreenerEngine:
                        "last": q.last_price, "pct": q.change_pct}
                 for code, q in qs.items()}
         return rows, self.source_label, 0
+
+    def _all_candidates(self) -> List[Candidate]:
+        """所有策略池里的候选（去重，保持顺序）。"""
+        pools = self.pools if self.pools else {"low_open": self.pool}
+        out, seen = [], set()
+        for lst in pools.values():
+            for c in lst or []:
+                if c.thscode not in seen:
+                    seen.add(c.thscode)
+                    out.append(c)
+        return out
+
+    def _record_strategy_hit(self, cand: Candidate, res: CycleResult,
+                             beep_on_hit: bool, sid: str) -> None:
+        """非低吸反包策略的命中记录（按策略分别累计、按代码去重）。"""
+        sets = self._strat_hit_sets.setdefault(sid, set())
+        if cand.thscode in sets:
+            return
+        sets.add(cand.thscode)
+        rec = cand.to_dict()
+        rec["hit_time"] = now_str()
+        rec["strategy"] = sid
+        self.strategy_hits.setdefault(sid, []).append(rec)
+        if beep_on_hit:
+            beep(True)
 
     def _apply_zone(self, cand: Candidate) -> None:
         """命中区间归属：main=主栏低开5~8%；deep=深水低吸7~10%。"""
@@ -533,18 +693,28 @@ class ScreenerEngine:
             return res
         rows, label, missing = self._collect_quotes()
         self.source_label = label
-        for cand in self.pool:
-            q = rows.get(cand.thscode)
-            if not q:
-                res.errors.append(f"{now_str()} {cand.thscode} 无实时数据")
-                continue
-            apply_cond5(cand, open_price=q["open"], prev_close=q["prev"],
-                        last_price=q["last"], last_pct=q["pct"],
-                        cfg_strategy=self.strat)
-            if cand.open_price is None:
-                cand.open_pct = None
-            self._apply_zone(cand)
-            self._record_zone_hit(cand, res, beep_on_hit, cand.zone)
+        pools = self.pools if self.pools else {"low_open": self.pool}
+        for sid, lst in pools.items():
+            for cand in lst or []:
+                q = rows.get(cand.thscode)
+                if not q:
+                    if sid == "low_open":       # 只有主策略缺数据才报错，避免刷屏
+                        res.errors.append(f"{now_str()} {cand.thscode} 无实时数据")
+                    continue
+                if sid == "low_open":
+                    apply_cond5(cand, open_price=q["open"], prev_close=q["prev"],
+                                last_price=q["last"], last_pct=q["pct"],
+                                cfg_strategy=self.strat)
+                    if cand.open_price is None:
+                        cand.open_pct = None
+                    self._apply_zone(cand)
+                    self._record_zone_hit(cand, res, beep_on_hit, cand.zone)
+                else:
+                    apply_trigger(cand, open_price=q["open"], prev_close=q["prev"],
+                                  last_price=q["last"], last_pct=q["pct"],
+                                  cfg_strategy=self.strat, strategy_id=sid)
+                    if cand.hit:
+                        self._record_strategy_hit(cand, res, beep_on_hit, sid)
         if missing:
             self.errors.append(f"{now_str()} 回放缺 {missing} 只 T 日({self.t_date})K线(数据未覆盖该日)")
         for cand in self.pool:
@@ -575,7 +745,9 @@ class ScreenerEngine:
         self.watch = {}
         self.hit_code_set.clear()
         self.deep_code_set.clear()
-        for c in self.pool:
+        self.strategy_hits = {}
+        self._strat_hit_sets = {}
+        for c in self._all_candidates():
             c.sig = ""
             c.sig_since = None
             c.zone = ""
@@ -657,6 +829,7 @@ class ScreenerEngine:
             "offline": self.offline,
             "t_date": self.t_date, "t1_date": self.t1_date, "t2_date": self.t2_date,
             "pool_size": res.pool_size, "interval": self.cfg.get("interval_seconds", 30),
+            "strategies": self._strategy_state(),
             # 口径说明：电脑端是本地全市场日线扫描，手机端只用 T-1 涨停池∪炸板池做种子，
             # 两边候选数量天然不同，页面要把来源标出来（见 mobile/live_mobile.py 同名键）
             "pool_source": "全市场日线扫描",

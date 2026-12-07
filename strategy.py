@@ -87,6 +87,51 @@ class DailyBar:
     amount: float      # 元
 
 
+# ============================================================================
+# 策略注册表
+#   每个策略 = 一组 T-1 选股条件 + 一条 T 日触发规则 + 一套退出规则
+#   页面按这里的顺序与文案渲染「策略长条卡」，弹窗内容也由这里驱动
+# ============================================================================
+STRATEGIES = [
+    {
+        "id": "low_open",
+        "name": "低吸反包",
+        "logic": "T-1 涨停/大涨，T 日恐慌低开 → 开盘低吸，赌日内修复",
+        "cond": "T-1 涨幅 >8% 或涨停 · 仅主板 · 成交额 ≥10 亿",
+        "trigger": "T 日开盘 −10%~−3%",
+        "exit": "日内收盘卖出；跌破 −3% 止损",
+        "data": "全市场日线 + T-1 涨停池",
+        "accent": "hit",
+    },
+    {
+        "id": "limit_break",
+        "name": "炸板回封",
+        "logic": "T-1 冲涨停被砸（炸板），T 日低开不破前低 → 有资金但没守住，回封概率高",
+        "cond": "T-1 在炸板池 · T-1 涨幅 ≥3% · 成交额 ≥5 亿",
+        "trigger": "T 日开盘 −8%~+2%，且未跌破 T-1 最低价",
+        "exit": "日内 +3% 止盈 / −3% 止损（回封失败就走）",
+        "data": "T-1 炸板池 + 全市场日线",
+        "accent": "warn",
+    },
+    {
+        "id": "sector_lead",
+        "name": "板块资金先行",
+        "logic": "板块龙虎榜净买入但板块还没涨（钱先进、价未动）→ 潜伏板块内强势股",
+        "cond": "所属板块在「资金先行」象限 · T-1 涨幅 −3%~+6% · 成交额 ≥3 亿",
+        "trigger": "T 日开盘 −5%~+3%",
+        "exit": "持股 2~3 日；+5% 止盈 / −5% 止损",
+        "data": "板块资金矩阵（龙虎榜）+ 日线（手机端不计算）",
+        "accent": "accent",
+    },
+]
+
+STRATEGY_BY_ID = {s["id"]: s for s in STRATEGIES}
+
+
+def strategy_meta(strategy_id: str) -> dict:
+    return STRATEGY_BY_ID.get(strategy_id) or STRATEGY_BY_ID["low_open"]
+
+
 @dataclass
 class Candidate:
     """通过 C1~C4（T-1 静态条件）的候选股"""
@@ -126,6 +171,13 @@ class Candidate:
     hit: bool = False        # C5 命中
     hit_since: Optional[str] = None
     alert_round: int = 0
+    # ---- 多策略标签（S1 低吸反包 / S2 炸板回封 / S3 板块资金先行）----
+    strategy: str = "low_open"       # 产出该候选的策略 id
+    strategy_name: str = ""           # 展示用中文名（引擎按注册表回填）
+    sector: str = ""                  # S3：所属板块；S2：同板块涨停数等放 extra
+    reason_text: str = ""             # 一句话入选理由（页面卡片上直接显示）
+    extra: dict = field(default_factory=dict)   # 策略专属数值（弹窗详情用）
+    t1_low: float = 0.0               # T-1 最低价（S2 炸板回封判断"不破前低"）
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -205,6 +257,144 @@ def is_new_high(close_t1: float, prev_closes: Sequence[float]) -> bool:
     return close_t1 > prev_high
 
 
+def _locate_t1(bars: Sequence[DailyBar], t1_date: str, t2_date: str):
+    """返回 (i1, i2) 下标；缺数据返回 (None, None)。"""
+    i1 = i2 = None
+    for idx, b in enumerate(bars):
+        if b.date == t1_date:
+            i1 = idx
+        if b.date == t2_date:
+            i2 = idx
+        if i1 is not None and i2 is not None:
+            break
+    if i1 is None or i2 is None:
+        return None, None
+    return i1, i2
+
+
+def _base_candidate(bars: Sequence[DailyBar], i1: int, i2: int, thscode: str, name: str,
+                    t1_date: str, t2_date: str, strategy_id: str, high_ndays: int) -> Optional[Candidate]:
+    """用 T-1/T-2 两根日线填充 Candidate 的公共字段（各策略共用）。"""
+    b1, b2 = bars[i1], bars[i2]
+    if not b2.close or b2.close <= 0:
+        return None
+    pct1 = (b1.close / b2.close - 1.0) * 100.0
+    prev_closes = [b.close for b in bars[max(0, i1 - high_ndays):i1]]
+    prev_high = max(prev_closes) if prev_closes else b1.close
+    margin = (b1.close / prev_high - 1.0) * 100.0 if prev_high > 0 else 0.0
+    meta = strategy_meta(strategy_id)
+    return Candidate(
+        thscode=thscode,
+        name=name or thscode,
+        board=board_key(thscode),
+        t1_date=t1_date,
+        t2_date=t2_date,
+        t1_pct=round(pct1, 2),
+        t1_limitup=is_limit_up_like(pct1, thscode),
+        t1_close=round(b1.close, 2),
+        t1_volume=b1.volume,
+        t2_volume=b2.volume,
+        t1_amount_yi=round(b1.amount / 1e8, 2),
+        volume_ratio=round(b1.volume / b2.volume, 3) if b2.volume > 0 else float("inf"),
+        high_ndays=high_ndays,
+        high30_margin_pct=round(margin, 2),
+        strategy=strategy_id,
+        strategy_name=meta.get("name", strategy_id),
+        t1_low=round(b1.low, 2),
+    )
+
+
+def evaluate_limit_break(bars: Sequence[DailyBar], thscode: str, name: str,
+                         t1_date: str, t2_date: str, cfg_strategy: dict,
+                         break_info: Optional[dict] = None,
+                         exclude_st: bool = True, exclude_bj: bool = True) -> Optional[Candidate]:
+    """S2 炸板回封：T-1 曾涨停但被砸（炸板），仍保留一定涨幅与成交额。
+
+    break_info 来自 T-1 炸板池（可选）：含 最高涨幅/封板时长/炸板时间 等，
+    有则写进 extra 供页面展示。
+    """
+    if exclude_bj and is_bj(thscode):
+        return None
+    if exclude_st and is_st(name):
+        return None
+    if break_info is None:
+        return None                      # 不在炸板池：直接不参与本策略
+    high_ndays = int(cfg_strategy.get("high_ndays", 30))
+    min_pct = float(cfg_strategy.get("limit_break_t1_min_pct", 3.0))
+    amount_min = float(cfg_strategy.get("limit_break_amount_min_yi", 5.0)) * 1e8
+
+    i1, i2 = _locate_t1(bars, t1_date, t2_date)
+    if i1 is None or i1 < high_ndays:
+        return None
+    cand = _base_candidate(bars, i1, i2, thscode, name, t1_date, t2_date, "limit_break", high_ndays)
+    if cand is None:
+        return None
+    if cand.t1_pct < min_pct:
+        return None                      # 炸板后收得太难看，不接
+    if bars[i1].amount < amount_min:
+        return None
+    cand.extra = {
+        "open_times": break_info.get("open_times"),
+        "first_time": break_info.get("first_time") or "",
+        "break_time": break_info.get("break_time") or "",
+        "turnover_ratio_pct": break_info.get("turnover_ratio_pct"),
+        "reason": break_info.get("reason") or "",
+    }
+    cand.reason_text = "T-1 炸板（开板 %s 次 · 首封 %s），收 %+.2f%%，T 日低开不破 %.2f 可接" % (
+        break_info.get("open_times") if break_info.get("open_times") is not None else "—",
+        break_info.get("first_time") or "—", cand.t1_pct, cand.t1_low)
+    return cand
+
+
+def evaluate_sector_lead(bars: Sequence[DailyBar], thscode: str, name: str,
+                         t1_date: str, t2_date: str, cfg_strategy: dict,
+                         sector_name: str = "", sector_info: Optional[dict] = None,
+                         exclude_st: bool = True, exclude_bj: bool = True) -> Optional[Candidate]:
+    """S3 板块资金先行：所属板块「龙虎榜净买入但板块未涨」，个股自身温和走强。
+
+    sector_name/sector_info 由引擎从板块资金矩阵的「资金先行」象限取。
+    """
+    if exclude_bj and is_bj(thscode):
+        return None
+    if exclude_st and is_st(name):
+        return None
+    if not sector_name:
+        return None                      # 不在资金先行板块里
+    high_ndays = int(cfg_strategy.get("high_ndays", 30))
+    lo = float(cfg_strategy.get("lead_t1_pct_min", -3.0))
+    hi = float(cfg_strategy.get("lead_t1_pct_max", 6.0))
+    amount_min = float(cfg_strategy.get("lead_amount_min_yi", 3.0)) * 1e8
+    main_only = bool(cfg_strategy.get("only_main_board", False))
+    if main_only and board_key(thscode) != "main":
+        return None
+
+    i1, i2 = _locate_t1(bars, t1_date, t2_date)
+    if i1 is None or i1 < high_ndays:
+        return None
+    cand = _base_candidate(bars, i1, i2, thscode, name, t1_date, t2_date, "sector_lead", high_ndays)
+    if cand is None:
+        return None
+    if not (lo <= cand.t1_pct <= hi):
+        return None                      # 追高或太弱都不做
+    if bars[i1].amount < amount_min:
+        return None
+    info = sector_info or {}
+    cand.sector = sector_name
+    cand.extra = {
+        "sector": sector_name,
+        "sector_kind": info.get("kind") or "",
+        "sector_net_yi": info.get("net_yi"),
+        "sector_org_yi": info.get("org_yi"),
+        "sector_lhb_stocks": info.get("lhb_stocks"),
+        "sector_ret5": info.get("ret5"),
+    }
+    cand.reason_text = "板块「%s」资金先行（龙虎榜净买 %s 亿），个股 T-1 %+.2f%% 温和走强" % (
+        sector_name,
+        info.get("net_yi") if info.get("net_yi") is not None else "—",
+        cand.t1_pct)
+    return cand
+
+
 def evaluate_stock(bars: Sequence[DailyBar], thscode: str, name: str,
                    t1_date: str, t2_date: str, cfg_strategy: dict,
                    exclude_st: bool = True, exclude_bj: bool = True) -> Optional[Candidate]:
@@ -280,14 +470,59 @@ def evaluate_stock(bars: Sequence[DailyBar], thscode: str, name: str,
         volume_ratio=round(b1.volume / b2.volume, 3) if b2.volume > 0 else float("inf"),
         high_ndays=high_ndays,
         high30_margin_pct=round(margin, 2),
+        strategy="low_open",
+        strategy_name=strategy_meta("low_open").get("name", "低吸反包"),
+        t1_low=round(b1.low, 2),
     )
     return cand
+
+
+def apply_trigger(cand: Candidate, open_price: Optional[float],
+                  prev_close: Optional[float], last_price: Optional[float],
+                  last_pct: Optional[float], cfg_strategy: dict,
+                  strategy_id: str = "") -> bool:
+    """按策略判定 T 日是否触发（命中），并写入开盘/现价等动态字段。
+
+    · low_open    ：开盘涨跌幅 ∈ t_open_pct_range（默认 -10~-3）
+    · limit_break ：开盘 ∈ limit_break_open_pct_range（默认 -8~+2）且开盘不跌破 T-1 最低价
+    · sector_lead ：开盘 ∈ lead_open_pct_range（默认 -5~+3）
+    """
+    sid = strategy_id or cand.strategy or "low_open"
+    meta = strategy_meta(sid)
+    cand.open_price = open_price
+    cand.prev_close = prev_close
+    cand.last_price = last_price
+    cand.last_pct = last_pct
+    cand.open_pct = None
+    if not (open_price is not None and prev_close and prev_close > 0):
+        cand.hit = False
+        return False
+    cand.open_pct = round((open_price / prev_close - 1.0) * 100.0, 2)
+    if sid == "limit_break":
+        lo, hi = cfg_strategy.get("limit_break_open_pct_range", [-8.0, 2.0])
+        ok = lo <= cand.open_pct <= hi
+        if ok and cand.t1_low and open_price < cand.t1_low:
+            ok = False                    # 跌破 T-1 最低价：回封假设不成立
+        cand.hit = bool(ok)
+        cand.extra = dict(cand.extra or {})
+        cand.extra["t1_low"] = cand.t1_low
+        return cand.hit
+    if sid == "sector_lead":
+        lo, hi = cfg_strategy.get("lead_open_pct_range", [-5.0, 3.0])
+        cand.hit = bool(lo <= cand.open_pct <= hi)
+        return cand.hit
+    lo, hi = cfg_strategy.get("t_open_pct_range", [-8.0, -5.0])
+    cand.hit = bool(lo <= cand.open_pct <= hi)
+    return cand.hit
 
 
 def apply_cond5(cand: Candidate, open_price: Optional[float],
                 prev_close: Optional[float], last_price: Optional[float],
                 last_pct: Optional[float], cfg_strategy: dict) -> bool:
-    """C5：T 日开盘涨跌幅 ∈ [lo, hi]，返回是否命中。"""
+    """C5：T 日开盘涨跌幅 ∈ [lo, hi]，返回是否命中（低吸反包策略的触发）。"""
+    if cand.strategy and cand.strategy != "low_open":
+        return apply_trigger(cand, open_price, prev_close, last_price, last_pct,
+                             cfg_strategy, cand.strategy)
     lo, hi = cfg_strategy.get("t_open_pct_range", [-8.0, -5.0])
     cand.open_price = open_price
     cand.prev_close = prev_close

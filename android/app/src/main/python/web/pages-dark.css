@@ -522,6 +522,66 @@ body.rd footer {
   background: rgba(255, 176, 32, .08); border: 1px solid rgba(255, 176, 32, .25);
 }
 
+/* ============================================================================
+   选股页：策略长条卡 + 策略弹窗
+   ========================================================================== */
+.strat-cards { display: flex; flex-direction: column; gap: 12px; margin-bottom: 14px; }
+.strat-card {
+  display: flex; align-items: stretch; gap: 16px; padding: 14px 18px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 18px;
+  cursor: pointer; transition: border-color .15s ease, transform .15s ease, box-shadow .15s ease;
+  border-left: 4px solid var(--line);
+}
+.strat-card:hover { border-color: var(--dim); box-shadow: 0 6px 20px rgba(0,0,0,.06); }
+.strat-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.strat-card.hit { border-left-color: var(--hit); }
+.strat-card.warn { border-left-color: var(--warn); }
+.strat-card.accent { border-left-color: var(--accent); }
+
+.sc-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.sc-top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.sc-name { font-size: 16px; font-weight: 700; letter-spacing: -.2px; }
+.sc-logic { font-size: 12px; color: var(--dim); }
+.sc-off {
+  font-size: 11px; padding: 1px 8px; border-radius: 999px;
+  color: var(--warn); background: rgba(255, 176, 32, .1); border: 1px solid rgba(255, 176, 32, .3);
+}
+.sc-line { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 11.5px; }
+.sc-k { color: var(--muted); }
+.sc-v { color: var(--dim); font-family: var(--mono); }
+.sc-hits { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11.5px; }
+.sc-hit { color: var(--dim); }
+.sc-hit b { color: var(--fg); font-weight: 600; }
+.sc-hit.dim { color: var(--muted); }
+
+.sc-side { display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; gap: 8px; }
+.sc-metrics { display: flex; gap: 12px; }
+.sc-m { display: inline-flex; align-items: baseline; gap: 4px; font-size: 11.5px; color: var(--muted); }
+.sc-m b { font-family: var(--mono); font-size: 15px; color: var(--fg); }
+.sc-open {
+  font-size: 12px; color: var(--accent); white-space: nowrap;
+}
+.strat-card:hover .sc-open { text-decoration: underline; }
+
+.modal-wide { max-width: min(1180px, 94vw); width: 94vw; }
+.strat-body { max-height: min(72vh, 760px); overflow: auto; padding: 2px 2px 8px; }
+.strat-rules {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 22px;
+  padding: 10px 12px; margin-bottom: 10px;
+  background: var(--panel-2, rgba(0,0,0,.03)); border-radius: 12px;
+}
+.sr-row { display: flex; gap: 8px; font-size: 11.5px; }
+.sr-k { color: var(--muted); flex: 0 0 68px; }
+.sr-v { color: var(--dim); }
+
+@media (max-width: 899px) {
+  .strat-card { padding: 12px 14px; gap: 10px; }
+  .sc-name { font-size: 15px; }
+  .sc-side { gap: 6px; }
+  .sc-metrics { gap: 8px; }
+  .strat-rules { grid-template-columns: minmax(0, 1fr); }
+}
+
 /* ===== review.css ===== */
 /* ============================================================
    复盘页（/review）—— 结构对齐复盘设计稿：

@@ -303,6 +303,40 @@ class HithinkSource:
                 break
         return out
 
+    def limit_break_pool_map(self, date_dstr: Optional[str] = None,
+                             page_size: int = 200, max_pages: int = 10) -> Dict[str, dict]:
+        """某交易日的炸板池（曾涨停但被砸）。返回 {thscode: {...}}。
+
+        字段来自 CLI 契约：first_seal_time / last_seal_time / open_times /
+        price_change_ratio_pct / turnover / turnover_ratio_pct。
+        """
+        base = ["special", "limit-break-pool"]
+        if date_dstr:
+            base += ["--date-ms", str(self._asia_midnight_ms(date_dstr))]
+        out: Dict[str, dict] = {}
+        for page in range(1, max_pages + 1):
+            env = self._run(base + ["--page", str(page), "--size", str(page_size)])
+            data = env.get("data") or {}
+            items = data.get("item") or []
+            if not items:
+                break
+            for it in items:
+                code = it.get("thscode")
+                if not code:
+                    continue
+                out[code] = {
+                    "name": it.get("name") or "",
+                    "t1_pct": it.get("price_change_ratio_pct"),
+                    "first_time": it.get("first_seal_time") or "",
+                    "break_time": it.get("last_seal_time") or "",
+                    "open_times": it.get("open_times"),
+                    "turnover": it.get("turnover"),
+                    "turnover_ratio_pct": it.get("turnover_ratio_pct"),
+                }
+            if len(out) >= int((data.get("pagination") or {}).get("total") or 0) > 0:
+                break
+        return out
+
     def today_sentiment(self) -> dict:
         """今日市场情绪：涨停/炸板/跌停家数 + 炸板率（size=1 只取 pagination.total）。"""
 
