@@ -1,13 +1,19 @@
-# PC 引擎说明（历史参考 · 文件不在本仓库）
+# PC 引擎说明
 
-> ⚠️ **这份文档描述的是 PC 端引擎**：\screener.py\、\config.json\、\acktest.py\、\grid_search.py\、
-> \sector_flow.py\、\datasource/\、DuckDB 全市场数据等 —— **这些文件都不在本仓库里**。
-> 本仓库（yaogu-screener）只包含：策略函数 \strategy.py\、REST 版手机主循环 \mobile/\、
-> Web 看板 \web/\、安卓壳 \ndroid/\。
+> **引擎源码在本仓库 `engine/` 下**：`screener.py`、`sector_flow.py`、`notifier.py`、
+> `backtest.py`、`grid_search.py`、`datasource/`；配套的 `web/` 与 `strategy.py` 在仓库根目录。
 >
-> 保留本文的作用：① 记录低吸策略的**口径与参数含义**（与 \strategy.py\ 一一对应，可直接参考）；
-> ② 迁移/回迁 PC 引擎时知道原来有哪些能力与配置项。
-> 想跑完整的 PC 版（含 DuckDB 全市场、板块资金矩阵、回测、参数寻优），请到 PC 项目目录，本仓库不提供。
+> 部署到运行目录（会一并铺 `web/` 与 `strategy.py`，不覆盖已有 `config.json`）：
+>
+> ```bash
+> python scripts/install_engine.py            # 铺设
+> python scripts/install_engine.py --check    # 只对比，检测运行目录漂移
+> ```
+>
+> **不进仓库的是本机数据**：`config.json`（可由 `engine/config.example.json` 生成）、
+> `data/market.duckdb`（约 2.4 GB 全市场日线）、`output/`（缓存与运行日志）。
+>
+> 本文重点记录低吸策略的**口径与参数含义**（与 `strategy.py` 一一对应），以及引擎各模块的职责。
 
 ---
 
@@ -192,29 +198,29 @@ python -X utf8 grid_search.py --to 2026-09-03 --horizon 3            # 低开区
 ```powershell
 # 启动（后台常驻；日志与 PID 落盘）
 $p = Start-Process python -ArgumentList '-u','-X','utf8','screener.py','--interval','30','--no-sound' `
-     -WorkingDirectory 'D:\DeepSeek_workspace\yaogu_screener' `
-     -RedirectStandardOutput 'D:\DeepSeek_workspace\yaogu_screener\output\run.log' `
-     -RedirectStandardError  'D:\DeepSeek_workspace\yaogu_screener\output\run.log.err' `
+     -WorkingDirectory 'D:`DeepSeek_workspace`yaogu_screener' `
+     -RedirectStandardOutput 'D:`DeepSeek_workspace`yaogu_screener`output`run.log' `
+     -RedirectStandardError  'D:`DeepSeek_workspace`yaogu_screener`output`run.log.err' `
      -WindowStyle Hidden -PassThru
-$p.Id | Out-File 'D:\DeepSeek_workspace\yaogu_screener\output\screener.pid'
+$p.Id | Out-File 'D:`DeepSeek_workspace`yaogu_screener`output`screener.pid'
 
 # 停止
-Stop-Process -Id (Get-Content 'D:\DeepSeek_workspace\yaogu_screener\output\screener.pid')
+Stop-Process -Id (Get-Content 'D:`DeepSeek_workspace`yaogu_screener`output`screener.pid')
 ```
 
 进程按状态机自行休眠/唤醒；跨日后首次启动若发现 T-1 数据缺失会自动 `data sync`（实测已自动补齐并重建当日候选池）。
 
 **开机/登录自启（已配置）**
-- 登录启动项：`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\YaoguScreener.cmd`
+- 登录启动项：`%APPDATA%`Microsoft`Windows`Start` Menu`Programs`Startup`YaoguScreener.cmd``
   → 隐藏启动 `watchdog_screener.ps1`；
 - 看门狗：每 60 秒检查 8311 端口，掉线即调用 `start_screener.ps1` 重新拉起（幂等，不会重复启动）；
 - 相关脚本：`start_screener.ps1`（启动并记录真实监听 PID）、`stop_screener.ps1`（停止）、
-  `watchdog_screener.ps1`（保活，日志 `output\watchdog.log`）；
+  `watchdog_screener.ps1`（保活，日志 `output`watchdog.log``）；
 - 实测自愈：手动杀掉进程后 **21 秒**自动恢复服务。
 
 > 说明：启动目录方式在**用户登录后**生效。若需要“开机即运行（无需登录）”，可在**管理员** PowerShell 中执行：
 > ```powershell
-> schtasks /Create /TN YaoguScreener /TR "D:\DeepSeek_workspace\yaogu_screener\launch_screener.cmd" /SC ONSTART /RU SYSTEM /RL HIGHEST /F
+> schtasks /Create /TN YaoguScreener /TR "D:`DeepSeek_workspace`yaogu_screener`launch_screener.cmd`" /SC ONSTART /RU SYSTEM /RL HIGHEST /F
 > ```
 > （本机当前非管理员环境无法注册计划任务，故默认采用启动目录 + 看门狗方案。）
 

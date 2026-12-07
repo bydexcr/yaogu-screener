@@ -1,0 +1,84 @@
+{
+  "data_source_priority": [
+    "hithink",
+    "eastmoney",
+    "tencent",
+    "netease"
+  ],
+  "interval_seconds": 30,
+  "db_path": "data/market.duckdb",
+  "cache_dir": "output",
+  "exclude_st": true,
+  "exclude_bj": true,
+  "exchanges": [
+    "SH",
+    "SZ"
+  ],
+  "strategy": {
+    "t1_gain_min_pct": 8.0,
+    "t1_volume_lt_t2": false,
+    "require_new_high": false,
+    "only_main_board": true,
+    "high_ndays": 30,
+    "t1_amount_min_yi": 10.0,
+    "t_open_pct_range": [
+      -10.0,
+      -3.0
+    ],
+    "deep_open_pct_range": [
+      -15.0,
+      -10.0
+    ]
+  },
+  "sentiment_refresh_seconds": 60,
+  "auto_sync_daily": false,
+  "sector_flow": {
+    "enabled": true,
+    "scan_top_n": 150,
+    "dragon_tiger_days": 6,
+    "light_refresh_seconds": 300,
+    "history_days": 55,
+    "penetrate_top_n": 6,
+    "penetrate_stocks": 12,
+    "exclude_st": true,
+    "intraday_use_prev_day": true,
+    "thresholds": {
+      "ambush_min_vol_ratio": 1.08,
+      "ambush_ret5_min": -3.0,
+      "ambush_ret5_max": 9.0,
+      "ambush_ret20_max": 22.0,
+      "outflow_ret5_max": -2.5,
+      "outflow_vol_ratio_min": 1.0,
+      "outflow_runup_ret20": 25.0,
+      "outflow_drop_ret5": -6.0,
+      "outflow_drop_runup_ret20": 8.0,
+      "strong_ret5_min": 5.0,
+      "strong_vol_ratio_min": 1.1,
+      "weak_ret5_max": -6.0
+    }
+  },
+  "intraday": {
+    "confirm_above_open": true,
+    "broken_below_open_pct": -3.0,
+    "broken_below_prev_pct": -9.0
+  },
+  "notify": {
+    "channel": "",
+    "key": "",
+    "send_on": [
+      "hit",
+      "confirm",
+      "broken"
+    ],
+    "cooldown_sec": 300
+  },
+  "web": {
+    "enabled": true,
+    "host": "0.0.0.0",
+    "port": 8311,
+    "token": ""
+  },
+  "sound": true,
+  "log_file": true,
+  "timezone": "Asia/Shanghai"
+}

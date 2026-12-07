@@ -16,27 +16,40 @@
 | 路径 | 作用 |
 |---|---|
 | `web/` | **Web 层（唯一源）**：三个页面 + 零依赖 HTTP 服务 + 数据层 + 分析/复盘引擎 |
+| `engine/` | **PC 引擎源码**：主循环 / 板块资金 / 提醒 / 回测 / 行情源；用 `python scripts/install_engine.py` 铺到运行目录（`--check` 检测漂移） |
 | `mobile/` | 手机端主循环（REST 直连，不依赖 DuckDB）+ 系统通知 |
 | `strategy.py` | 低吸策略纯函数（C1~C5 条件、日内承接/走弱判定、候选评分） |
 | `android/` | 安卓壳：Chaquopy + WebView + 前台服务 + 设置页 |
 | `scripts/check_sync.py` | 校验 `web/` ↔ `android/.../web/` ↔ `mobile/` ↔ `strategy.py` 一致 |
 | `.github/workflows/` | `build-apk.yml` 云构建 APK；`check.yml` 语法 / 生成物一致 / 副本一致 |
-| `docs/PC_ENGINE.md` | PC 引擎说明（**历史参考**，其文件不在本仓库） |
+| `engine/` | **PC 引擎源码**（screener / 板块资金 / 提醒 / 回测 / 行情源），见 [engine/README.md](engine/README.md) |
+| `scripts/install_engine.py` | 把 `engine/` + `web/` + `strategy.py` 铺到运行目录；`--check` 检测漂移 |
+| `docs/PC_ENGINE.md` | PC 引擎使用说明 |
 
-## 二、不在本仓库的内容（重要）
+## 二、PC 引擎怎么跑起来
 
-本仓库是**「App + Web 层 + 策略函数」的子集**，不含 PC 端引擎：
+引擎源码现在也在本仓库 `engine/` 下（`screener.py` / `sector_flow.py` / `notifier.py` /
+`backtest.py` / `grid_search.py` / `datasource/`）。用一个命令铺到运行目录：
 
-| 不在本仓库 | 说明 |
+```bash
+python scripts/install_engine.py                  # 铺到默认运行目录
+python scripts/install_engine.py --target D:\xxx # 指定运行目录
+python scripts/install_engine.py --check          # 只对比不写盘（漂移检测）
+```
+
+它会写入 `engine/*.py`、`engine/datasource/*`、`web/`（运行时清单）、`strategy.py`；
+**不会覆盖** 已存在的 `config.json`（里面可能是 API Key / 令牌），也不碰 `data/` 与 `output/`。
+
+运行需要这些**本地资源**（不进仓库，属于本机数据）：
+
+| 不进仓库 | 说明 |
 |---|---|
-| `screener.py` / `config.json` / `start_screener.ps1` … | PC 常驻看板程序与其配置 |
-| `datasource/`、`notifier.py`、`data/market.duckdb` | 本地全市场 DuckDB 数据源、推送、行情库 |
-| `sector_flow.py` | 板块资金矩阵（量价 + 龙虎榜 + 涨停结构三证据交叉） |
-| `backtest.py` / `grid_search.py` | 离线回测、参数网格寻优 |
+| `config.json` | 本机配置（首次可由 `engine/config.example.json` 生成） |
+| `data/market.duckdb` | 全市场日线库（约 2.4 GB，用 `hithink-finance` CLI 同步） |
+| `output/` | 候选池缓存、板块资金产物、运行日志 |
 
-这些在 PC 项目目录里；**在本仓库按 README 找它们是找不到的**（旧版 README 曾混在一起描述，已拆分）。
-如果你只想要"能看盘 + 能分析个股 + 能复盘"，本仓库就够了；
-如果你要"全市场 DuckDB + 板块资金矩阵 + 回测 + 寻优"，去 PC 项目，并把 `web/` 同步过去（见 [CONTRIBUTING.md](CONTRIBUTING.md)）。
+只想"看盘 + 分析个股 + 复盘"：本仓库 + 手机 App 就够；
+要"全市场 DuckDB + 板块资金矩阵 + 回测 + 寻优"：铺好引擎，按 [engine/README.md](engine/README.md) 启动。
 
 ## 三、快速开始
 
