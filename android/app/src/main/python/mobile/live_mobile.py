@@ -239,8 +239,10 @@ class MobileEngine:
         if cand.thscode in sets:
             return
         sets.add(cand.thscode)
+        now = now_str()
+        cand.hit_time = now
         row = cand.to_dict()
-        row["hit_time"] = now_str()
+        row["hit_time"] = now
         row["strategy"] = sid
         self.strategy_hits.setdefault(sid, []).append(row)
 

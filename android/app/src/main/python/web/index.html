@@ -310,6 +310,31 @@ footer{
 .card.flash{animation:flashBorder .95s ease-out 1}
 
 /* ---------- 桌面 ---------- */
+/* ---------- 弹窗：可切换为「居中对话框」（默认仍是手机底部抽屉） ---------- */
+.modal-mask.center{align-items:center;justify-content:center;padding:12px}
+.modal-mask.center .modal{
+  margin:auto;border-radius:18px;max-height:84vh;
+  box-shadow:0 24px 64px -24px rgba(15, 32, 51, .28);
+}
+/* 策略弹窗内容更高，手机上也留给内容更多空间 */
+.modal-mask.center .modal-wide{width:100%;max-width:min(1180px,100%)}
+
+/* ---------- 策略候选池表格：手机上保持表格，横向滚动，不套 .cand 的卡片规则 ---------- */
+.tbl-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:0 -2px}
+table.cand.cand-plain{min-width:620px}
+@media (max-width:899px){
+  table.cand.cand-plain{display:table;width:100%}
+  table.cand.cand-plain thead{display:table-header-group}
+  table.cand.cand-plain tbody{display:table-row-group}
+  table.cand.cand-plain tr{display:table-row;padding:0;background:none;border:none;border-radius:0}
+  table.cand.cand-plain th,
+  table.cand.cand-plain td{
+    display:table-cell;padding:7px 6px;font-size:11px;
+    border-bottom:1px solid var(--line-soft);white-space:nowrap;text-align:left;
+  }
+  table.cand.cand-plain td[data-label]{grid-column:auto;grid-row:auto}
+}
+
 @media (min-width:680px){
   .bar{padding:14px 24px 12px}
   .panel-top{padding:14px 24px 0}
@@ -516,13 +541,20 @@ function _pct(v){ return (v===null||v===undefined)?"-":((v>=0?"+":"")+Number(v).
 function showCand(code){
   const c=CAND[code]; if(!c) return;
   const zp=c.zone||"";
+  const sid=c.strategy||"low_open";
+  const isLow = sid==="low_open";
   const zoneTxt = zp==="main"?"★低开命中" : zp==="deep"?"深水" : "未命中";
   const sigTxt = c.sig==="confirm"?"承接" : c.sig==="broken"?"走弱" : (c.hit?"★低开":"-");
+  // 非低吸反包策略：状态用「策略名（已触发/待触发）」，评分无意义显示 —
+  const x=c.extra||{};
+  const statTxt = isLow ? (esc(sigTxt)+"（"+esc(zoneTxt)+"）")
+                        : (esc(c.strategy_name||sid)+"（"+(c.hit?"已触发":"待触发")+"）");
   const rows=[
+    ["策略", esc(c.strategy_name||"低吸反包")],
     ["代码", esc(c.thscode)],
     ["名称", esc(c.name)],
-    ["评分", fmt(c.score,1)],
-    ["状态", esc(sigTxt)+"（"+esc(zoneTxt)+"）"],
+    ["评分", isLow ? fmt(c.score,1) : "—"],
+    ["状态", statTxt],
     ["命中时间", esc(c.hit_time||"-")],
     ["成色", esc(c.continue_text||(c.t1_limitup?"涨停":"大涨"))+(c.limit_up_time?(" "+esc(c.limit_up_time)):"")+(c.seal_money_yi!=null?(" · 封"+fmt(c.seal_money_yi,1)+"亿"):"")],
     ["题材", esc(c.limit_up_reason||"-")],
@@ -532,6 +564,15 @@ function showCand(code){
     ["T-1成交额", fmt(c.t1_amount_yi,1)+" 亿"],
     ["量比(缩量)", fmt(c.volume_ratio,2)],
     ["30日新高余量", fmt(c.high30_margin_pct,2)+"%"],
+    ...(sid==="limit_break" ? [
+      ["T-1 最低价", fmt(c.t1_low)],
+      ["开板次数", esc(String(x.open_times ?? "-"))],
+      ["首次封板", esc(x.first_time || "-")],
+    ] : []),
+    ...(sid==="sector_lead" ? [
+      ["所属板块", esc(x.sector || c.sector || "-")],
+      ["板块净买(亿)", fmt(x.sector_net_yi,2)],
+    ] : []),
     ["今日开盘价", fmt(c.open_price)],
     ["开盘涨幅", (c.open_pct===null?"-":_pct(c.open_pct))],
     ["最新价", fmt(c.last_price)],
@@ -548,6 +589,7 @@ function openModalEl(){
   const m=$("#candModal"); if(!m) return;
   clearTimeout(modalHideTimer);
   modalFocusBack=document.activeElement;
+  m.classList.add("center");
   m.hidden=false;
   void m.offsetWidth;         // 强制同步布局，让 animation 每次都从头播一遍
   m.classList.add("anim-in");
@@ -559,6 +601,7 @@ function openModalEl(){
 function hideCand(){
   const m=$("#candModal"); if(!m||m.hidden) return;
   m.classList.remove("anim-in");
+  m.classList.remove("center");
   clearTimeout(modalHideTimer);
   if(modalFocusBack&&modalFocusBack.focus) modalFocusBack.focus();
   modalHideTimer=setTimeout(()=>{ m.hidden=true; }, 150);
@@ -894,10 +937,14 @@ async function refresh(){
 function wireCandEvents(){
   const candEl=document.getElementById("cand");
   if(!candEl) return;
-  candEl.addEventListener("click", e=>{
+  // 低吸反包候选表 + 策略弹窗里的候选表，共用同一个详情弹窗
+  const handler = e=>{
     const tr=e.target.closest("tr");
     if(tr && tr.dataset.code){ showCand(tr.dataset.code); }
-  });
+  };
+  candEl.addEventListener("click", handler);
+  const stratBody=document.getElementById("stratBody");
+  if(stratBody) stratBody.addEventListener("click", handler);
   const mClose=document.getElementById("mClose");
   const mask=document.getElementById("candModal");
   if(mClose) mClose.addEventListener("click", hideCand);
@@ -1025,6 +1072,7 @@ function stratTable(s){
   const isBreak = s.id==="limit_break";
   const isLead  = s.id==="sector_lead";
   const rows = (s.pool||[]).map(c=>{
+    CAND[c.thscode] = c;                  // 登记，供点击行打开详情弹窗
     const x = c.extra || {};
     const extra = isBreak
       ? `<td>${esc(String(x.open_times ?? "—"))}</td><td>${esc(x.first_time || "—")}</td>`
@@ -1048,7 +1096,7 @@ function stratTable(s){
     <div class="subhead">命中时间线</div>
     <div>${hits || `<div class="empty">今日暂无命中</div>`}</div>
     <div class="subhead">候选池（${(s.pool||[]).length} 只）</div>
-    <div class="tbl"><table class="cand"><thead><tr>${head}</tr></thead><tbody>${empty}</tbody></table></div>`;
+    <div class="tbl-scroll"><table class="cand cand-plain"><thead><tr>${head}</tr></thead><tbody>${empty}</tbody></table></div>`;
 }
 
 function renderStratSection(id){
@@ -1069,6 +1117,7 @@ function openStrat(id){
   if(!m) return;
   STRAT_OPEN = id;
   renderStratSection(id);
+  m.classList.add("center");        // 手机上居中显示（默认 .modal 是底部抽屉）
   m.hidden = false;
   void m.offsetWidth;
   m.classList.add("anim-in");
@@ -1077,7 +1126,7 @@ function openStrat(id){
 
 function closeStrat(){
   const m = document.getElementById("stratModal");
-  if(m) m.hidden = true;
+  if(m){ m.hidden = true; m.classList.remove("center"); }
   STRAT_OPEN = "";
 }
 

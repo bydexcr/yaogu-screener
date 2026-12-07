@@ -180,6 +180,7 @@ class Candidate:
     hit: bool = False        # C5 命中
     hit_since: Optional[str] = None
     alert_round: int = 0
+    hit_time: str = ""               # 命中时间（详情弹窗显示；策略命中也要写回）
     # ---- 多策略标签（S1 低吸反包 / S2 炸板回封 / S3 板块资金先行）----
     strategy: str = "low_open"       # 产出该候选的策略 id
     strategy_name: str = ""           # 展示用中文名（引擎按注册表回填）

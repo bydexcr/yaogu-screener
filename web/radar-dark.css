@@ -302,6 +302,31 @@ footer{
 .card.flash{animation:flashBorder .95s ease-out 1}
 
 /* ---------- 桌面 ---------- */
+/* ---------- 弹窗：可切换为「居中对话框」（默认仍是手机底部抽屉） ---------- */
+.modal-mask.center{align-items:center;justify-content:center;padding:12px}
+.modal-mask.center .modal{
+  margin:auto;border-radius:18px;max-height:84vh;
+  box-shadow:0 24px 64px -24px rgba(9, 12, 18, .28);
+}
+/* 策略弹窗内容更高，手机上也留给内容更多空间 */
+.modal-mask.center .modal-wide{width:100%;max-width:min(1180px,100%)}
+
+/* ---------- 策略候选池表格：手机上保持表格，横向滚动，不套 .cand 的卡片规则 ---------- */
+.tbl-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:0 -2px}
+table.cand.cand-plain{min-width:620px}
+@media (max-width:899px){
+  table.cand.cand-plain{display:table;width:100%}
+  table.cand.cand-plain thead{display:table-header-group}
+  table.cand.cand-plain tbody{display:table-row-group}
+  table.cand.cand-plain tr{display:table-row;padding:0;background:none;border:none;border-radius:0}
+  table.cand.cand-plain th,
+  table.cand.cand-plain td{
+    display:table-cell;padding:7px 6px;font-size:11px;
+    border-bottom:1px solid var(--line-soft);white-space:nowrap;text-align:left;
+  }
+  table.cand.cand-plain td[data-label]{grid-column:auto;grid-row:auto}
+}
+
 @media (min-width:680px){
   .bar{padding:14px 24px 12px}
   .panel-top{padding:14px 24px 0}

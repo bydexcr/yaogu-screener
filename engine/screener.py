@@ -629,8 +629,10 @@ class ScreenerEngine:
         if cand.thscode in sets:
             return
         sets.add(cand.thscode)
+        now = now_str()
+        cand.hit_time = now               # 写回候选，供详情弹窗显示
         rec = cand.to_dict()
-        rec["hit_time"] = now_str()
+        rec["hit_time"] = now
         rec["strategy"] = sid
         self.strategy_hits.setdefault(sid, []).append(rec)
         if beep_on_hit:
@@ -666,6 +668,7 @@ class ScreenerEngine:
             if cand.thscode in self.hit_code_set:
                 return
             self.hit_code_set.add(cand.thscode)
+            cand.hit_time = now
             rec = cand.to_dict(); rec["hit_time"] = now
             self.hits.append(rec); res.new_hits.append(rec)
             self._append_alert_csv(rec, suffix="")
