@@ -20,7 +20,7 @@ from typing import Dict, List, Optional
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))          # 复用 PC 版 strategy.py
 from strategy import (Candidate, DailyBar, enrich_with_limit_pool,  # noqa: E402
-                      evaluate_stock, is_st)
+                      evaluate_limit_break, evaluate_stock, is_st)
 
 import rest_client as api  # noqa: E402
 
@@ -94,6 +94,64 @@ def pc_seeds(src: str, t1_date: str, timeout: float = 4.0):
         if code:
             out.append({"thscode": code, "name": c.get("name") or code})
     return out, "ok"
+
+
+def build_limit_break_pool(t1_date: str, t2_date: str, strat: dict, cache_dir: Path,
+                           exclude_st: bool = True, exclude_bj: bool = True,
+                           diag: Optional[Dict[str, object]] = None) -> List[Candidate]:
+    """S2 炸板回封：T-1 炸板池为种子，逐只拉日K后本地判定（不落盘缓存，量小且变化快）。"""
+    d = diag if diag is not None else {}
+    try:
+        items = api.limit_break_pool(t1_date)
+    except Exception as e:
+        print("[策略] 炸板池获取失败：%s: %s" % (type(e).__name__, e), flush=True)
+        d["limit_break_reason"] = "炸板池接口失败（%s）" % type(e).__name__
+        return []
+    seeds = {}
+    for it in items or []:
+        code = it.get("thscode")
+        if not code:
+            continue
+        nm = it.get("name") or code
+        if exclude_st and is_st(nm):
+            continue
+        seeds[code] = {
+            "name": nm,
+            "open_times": it.get("open_times"),
+            "first_time": it.get("first_seal_time") or "",
+            "break_time": it.get("last_seal_time") or "",
+            "turnover_ratio_pct": it.get("turnover_ratio_pct"),
+        }
+    print("[策略] 炸板回封：炸板池 %d 只，逐只拉日K…" % len(seeds), flush=True)
+    if not seeds:
+        d["limit_break_reason"] = "T-1 炸板池暂无数据"
+        return []
+
+    end_ms = api.to_ms(t1_date) + 20 * 3600 * 1000
+    start_ms = api.to_ms(t1_date) - 75 * 86400 * 1000
+    pool: List[Candidate] = []
+
+    def _fetch(code):
+        try:
+            raw = api.history(code, start_ms, end_ms)
+            return code, _bars_to_daily(raw, until_date=t1_date), None
+        except Exception as e:      # noqa: BLE001
+            return code, None, e
+
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        for code, bars, err in ex.map(_fetch, list(seeds.keys())):
+            if err is not None or not bars or len(bars) < 31:
+                continue
+            info = seeds[code]
+            cand = evaluate_limit_break(bars, code, info["name"], t1_date, t2_date, strat,
+                                        break_info=info, exclude_st=exclude_st,
+                                        exclude_bj=exclude_bj)
+            if cand:
+                pool.append(cand)
+    pool.sort(key=lambda c: (c.t1_pct, c.t1_amount_yi), reverse=True)
+    d.pop("limit_break_reason", None)
+    print("[策略] 炸板回封：候选 %d 只" % len(pool), flush=True)
+    return pool
 
 
 def build_pool(t1_date: str, t2_date: str, strat: dict, cache_dir: Path,

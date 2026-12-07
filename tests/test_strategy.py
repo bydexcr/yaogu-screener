@@ -274,6 +274,142 @@ def test_score_rewards_new_high():
     assert hi.score >= lo.score + 5.0
 
 
+# ---------------------------------------------------------------- 炸板回封（S2）
+def _bars_break(rise_pct=9.0, amount=8e8, n=40):
+    """构造：前 n-2 根平盘 10.0，T-2 10.0，T-1 涨到 10*(1+rise_pct%)，T-1 最低 9.6。"""
+    bars = make_bars(n=n)
+    for b in bars[:n - 2]:
+        b.close = 10.0
+        b.amount = 1e8
+    t2 = bars[n - 2]
+    t2.close = 10.0
+    t2.amount = 1e8
+    t1 = bars[n - 1]
+    t1.close = round(10.0 * (1 + rise_pct / 100), 2)
+    t1.low = 9.6
+    t1.amount = amount
+    return bars
+
+
+def _cfg_break(**over):
+    return {"high_ndays": 30, "limit_break_t1_min_pct": 3.0,
+            "limit_break_amount_min_yi": 5.0, "limit_break_open_pct_range": [-8.0, 2.0], **over}
+
+
+def test_limit_break_accepts_valid_break():
+    bars = _bars_break()
+    d1, d2 = dates_of(bars)
+    cand = S.evaluate_limit_break(bars, "600000.SH", "浦发银行", d1, d2, _cfg_break(),
+                                  break_info={"open_times": 3, "first_time": "09:57"})
+    assert cand is not None
+    assert cand.strategy == "limit_break"
+    assert cand.t1_low == 9.6
+    assert cand.extra["open_times"] == 3
+    assert "炸板" in cand.reason_text
+
+
+def test_limit_break_requires_break_info():
+    """不在 T-1 炸板池 → 不参与本策略。"""
+    bars = _bars_break()
+    d1, d2 = dates_of(bars)
+    assert S.evaluate_limit_break(bars, "600000.SH", "x", d1, d2, _cfg_break(), break_info=None) is None
+
+
+def test_limit_break_rejects_weak_close():
+    """炸板后收得太难看（涨幅 < 3%）不接。"""
+    bars = _bars_break(rise_pct=1.5)
+    d1, d2 = dates_of(bars)
+    assert S.evaluate_limit_break(bars, "600000.SH", "x", d1, d2, _cfg_break(),
+                                  break_info={"open_times": 1}) is None
+
+
+def test_limit_break_rejects_small_amount():
+    bars = _bars_break(amount=1e8)
+    d1, d2 = dates_of(bars)
+    assert S.evaluate_limit_break(bars, "600000.SH", "x", d1, d2, _cfg_break(),
+                                  break_info={"open_times": 1}) is None
+
+
+def test_limit_break_trigger_respects_t1_low():
+    """开盘跌破 T-1 最低价 → 回封假设不成立，不算命中。"""
+    bars = _bars_break()
+    d1, d2 = dates_of(bars)
+    cand = S.evaluate_limit_break(bars, "600000.SH", "x", d1, d2, _cfg_break(),
+                                  break_info={"open_times": 1})
+    assert cand is not None
+    # T-1 收盘 ≈10.9，最低 9.6；开盘 9.55（跌破 9.6），涨跌幅约 -12% 也超区间
+    assert S.apply_trigger(cand, 9.55, 10.9, 9.6, -11.9, _cfg_break(), "limit_break") is False
+    # 开盘 9.8（不破前低，且 -10% 超区间）→ 仍不命中
+    assert S.apply_trigger(cand, 9.8, 10.9, 9.9, -9.2, _cfg_break(), "limit_break") is False
+    # 开盘 10.5（-3.7%，不破 9.6）→ 命中
+    assert S.apply_trigger(cand, 10.5, 10.9, 10.6, -2.8, _cfg_break(), "limit_break") is True
+
+
+# ---------------------------------------------------------------- 板块资金先行（S3）
+def _cfg_lead(**over):
+    return {"high_ndays": 30, "lead_t1_pct_min": -3.0, "lead_t1_pct_max": 6.0,
+            "lead_amount_min_yi": 3.0, "lead_open_pct_range": [-5.0, 3.0]}
+
+
+def test_sector_lead_accepts_mid_strength_stock():
+    bars = _bars_break(rise_pct=4.0, amount=5e8)
+    d1, d2 = dates_of(bars)
+    cand = S.evaluate_sector_lead(bars, "600000.SH", "浦发银行", d1, d2, _cfg_lead(),
+                                  sector_name="共封装光学(CPO)",
+                                  sector_info={"kind": "概念", "net_yi": 37.99, "lhb_stocks": 17})
+    assert cand is not None
+    assert cand.strategy == "sector_lead"
+    assert cand.sector == "共封装光学(CPO)"
+    assert cand.extra["sector_net_yi"] == 37.99
+    assert "资金先行" in cand.reason_text
+
+
+def test_sector_lead_requires_sector():
+    bars = _bars_break(rise_pct=4.0, amount=5e8)
+    d1, d2 = dates_of(bars)
+    assert S.evaluate_sector_lead(bars, "600000.SH", "x", d1, d2, _cfg_lead(), sector_name="") is None
+
+
+def test_sector_lead_rejects_too_hot_stock():
+    """T-1 涨太多（>6%）属于追高，不做潜伏。"""
+    bars = _bars_break(rise_pct=9.0, amount=5e8)
+    d1, d2 = dates_of(bars)
+    assert S.evaluate_sector_lead(bars, "600000.SH", "x", d1, d2, _cfg_lead(),
+                                  sector_name="CPO") is None
+
+
+def test_sector_lead_trigger_range():
+    bars = _bars_break(rise_pct=4.0, amount=5e8)
+    d1, d2 = dates_of(bars)
+    cand = S.evaluate_sector_lead(bars, "600000.SH", "x", d1, d2, _cfg_lead(), sector_name="CPO")
+    assert S.apply_trigger(cand, 10.2, 10.4, 10.3, -1.0, _cfg_lead(), "sector_lead") is True
+    # +5% 开盘：超出 +3% 上限
+    assert S.apply_trigger(cand, 10.92, 10.4, 10.9, 4.8, _cfg_lead(), "sector_lead") is False
+    # -6% 开盘：低于 -5% 下限
+    assert S.apply_trigger(cand, 9.78, 10.4, 9.8, -5.8, _cfg_lead(), "sector_lead") is False
+
+
+# ---------------------------------------------------------------- 注册表
+def test_strategies_registry_ids_and_order():
+    ids = [s["id"] for s in S.STRATEGIES]
+    assert ids == ["low_open", "limit_break", "sector_lead"]
+    for s in S.STRATEGIES:
+        for k in ("name", "logic", "cond", "trigger", "exit", "data"):
+            assert s.get(k), "%s 缺字段 %s" % (s["id"], k)
+
+
+def test_low_open_candidates_carry_strategy_tag():
+    bars = make_bars()
+    bars[-1].close = 11.0
+    bars[-1].volume = 1_000_000.0
+    bars[-1].amount = 600_000_000.0
+    cand = eval_stock(bars)
+    assert cand is not None
+    assert cand.strategy == "low_open"
+    assert cand.strategy_name == "低吸反包"
+    assert cand.t1_low > 0
+
+
 def test_c4_requires_min_amount():
     bars = make_bars()
     bars[-1].close = 11.0

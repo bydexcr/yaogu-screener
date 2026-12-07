@@ -27,7 +27,8 @@ ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))      # strategy.py / web/
 sys.path.insert(0, str(HERE))      # rest_client / pool_mobile / notify_mobile
 
-from strategy import apply_cond5, intraday_flags  # noqa: E402
+from strategy import (STRATEGIES, apply_cond5, apply_trigger, intraday_flags,  # noqa: E402
+                      strategy_meta)
 import rest_client as api                        # noqa: E402
 import pool_mobile as pm                         # noqa: E402
 import notify_mobile                             # noqa: E402
@@ -64,7 +65,10 @@ class MobileEngine:
         self.calendar: list = []
         self.t_date = self.t1_date = self.t2_date = ""
         self.offline = False
-        self.pool = []
+        self.pool = []                       # 低吸反包（兼容既有逻辑）
+        self.pools = {}                      # {策略id: [Candidate]}
+        self.strategy_hits = {}              # {策略id: [命中记录]}
+        self._strat_hit_sets = {}            # {策略id: set}
         self.pool_key = ""
         self.cycle_no = 0
         self.watch: dict = {}
@@ -123,6 +127,18 @@ class MobileEngine:
                                   remote_source=str(self.cfg.get("watch_source") or ""))
         self.pool_diag = diag
         self.pool_key = self.t1_date
+        # 炸板回封（手机端可行：REST 有炸板池）
+        try:
+            self.pools = {"low_open": self.pool,
+                          "limit_break": pm.build_limit_break_pool(
+                              self.t1_date, self.t2_date, self.strat, self.data_dir,
+                              exclude_st=bool(self.cfg.get("exclude_st", True)),
+                              exclude_bj=bool(self.cfg.get("exclude_bj", True)),
+                              diag=diag)}
+        except Exception as e:      # noqa: BLE001
+            print("[策略] 炸板回封构建异常：%s: %s" % (type(e).__name__, e), flush=True)
+            self.pools = {"low_open": self.pool, "limit_break": []}
+            diag["limit_break_reason"] = "构建异常：%s" % type(e).__name__
         if not self.pool:
             self._pool_retry_ts = time.time()
         self.watch, self.hits, self.deep_hits, self.events = {}, [], [], []
@@ -175,10 +191,18 @@ class MobileEngine:
         res = {"ts": now_str(), "t_date": self.t_date, "t1_date": self.t1_date,
                "t2_date": self.t2_date, "pool_size": len(self.pool),
                "new_hits": [], "deep_new": [], "errors": list(self.errors[-3:])}
-        if not self.pool:
+        pools = self.pools if self.pools else {"low_open": self.pool}
+        all_cands = []
+        seen = set()
+        for lst in pools.values():
+            for c in lst or []:
+                if c.thscode not in seen:
+                    seen.add(c.thscode)
+                    all_cands.append(c)
+        if not all_cands:
             self._update_state(res)
             return res
-        codes = [c.thscode for c in self.pool]
+        codes = [c.thscode for c in all_cands]
         try:
             quotes = self._replay_quotes() if self.offline else self._snapshot_quotes(codes)
         except Exception as e:
@@ -187,19 +211,38 @@ class MobileEngine:
             self._update_state(res)
             return res
 
-        for cand in self.pool:
-            q = quotes.get(cand.thscode)
-            if not q:
-                continue
-            apply_cond5(cand, open_price=q["open"], prev_close=q["prev"], last_price=q["last"],
-                        last_pct=q["pct"], cfg_strategy=self.strat)
-            self._apply_zone(cand)
-            self._record_zone_hit(cand, res)
+        for sid, lst in pools.items():
+            for cand in lst or []:
+                q = quotes.get(cand.thscode)
+                if not q:
+                    continue
+                if sid == "low_open":
+                    apply_cond5(cand, open_price=q["open"], prev_close=q["prev"],
+                                last_price=q["last"], last_pct=q["pct"], cfg_strategy=self.strat)
+                    self._apply_zone(cand)
+                    self._record_zone_hit(cand, res)
+                else:
+                    apply_trigger(cand, open_price=q["open"], prev_close=q["prev"],
+                                  last_price=q["last"], last_pct=q["pct"],
+                                  cfg_strategy=self.strat, strategy_id=sid)
+                    if cand.hit:
+                        self._record_strategy_hit(cand, res, sid)
         for cand in self.pool:
             self._track_sig(cand)
         res["candidates"] = [c.to_dict() for c in self.pool]
         self._update_state(res)
         return res
+
+    def _record_strategy_hit(self, cand, res, sid):
+        """非低吸反包策略的命中记录（按策略分别累计、按代码去重）。"""
+        sets = self._strat_hit_sets.setdefault(sid, set())
+        if cand.thscode in sets:
+            return
+        sets.add(cand.thscode)
+        row = cand.to_dict()
+        row["hit_time"] = now_str()
+        row["strategy"] = sid
+        self.strategy_hits.setdefault(sid, []).append(row)
 
     def _apply_zone(self, cand):
         p = cand.open_pct
@@ -327,6 +370,7 @@ class MobileEngine:
             "data_ready": self.data_ready,
             "t_date": self.t_date, "t1_date": self.t1_date, "t2_date": self.t2_date,
             "pool_size": len(self.pool), "interval": self.cfg.get("interval_seconds", 30),
+            "strategies": self._strategy_state(),
             # 空池时说清楚原因，别把"数据没到"说成"条件未命中"
             "pool_note": self._pool_note(),
             # 口径说明：候选来源随「电脑是否连上」变化，页面上要标出来
@@ -355,6 +399,37 @@ class MobileEngine:
             "errors": res.get("errors", []),
             "candidates": res.get("candidates", [c.to_dict() for c in self.pool]),
         }
+
+    def _strategy_state(self):
+        """页面渲染用的策略状态。手机端：低吸反包 + 炸板回封可用；板块资金先行需电脑端计算。"""
+        pools = self.pools if self.pools else {"low_open": self.pool}
+        diag = getattr(self, "pool_diag", {}) or {}
+        out = []
+        for meta in STRATEGIES:
+            sid = meta.get("id")
+            if sid == "sector_lead":
+                out.append({**{k: meta.get(k) for k in ("id", "name", "logic", "cond", "trigger",
+                                                        "exit", "data", "accent")},
+                            "pool_size": 0, "hit_count": 0, "deep_count": 0,
+                            "confirm": 0, "broken": 0,
+                            "unavailable": "手机端不计算板块资金矩阵（需电脑端在线）",
+                            "pool": [], "hits": []})
+                continue
+            lst = pools.get(sid) or []
+            hits = self.hits if sid == "low_open" else (self.strategy_hits.get(sid) or [])
+            out.append({
+                **{k: meta.get(k) for k in ("id", "name", "logic", "cond", "trigger",
+                                            "exit", "data", "accent")},
+                "pool_size": len(lst),
+                "hit_count": len(hits),
+                "deep_count": len([c for c in lst if c.zone == "deep"]) if sid == "low_open" else 0,
+                "confirm": sum(1 for c in lst if c.sig == "confirm"),
+                "broken": sum(1 for c in lst if c.sig == "broken"),
+                "unavailable": (diag.get("limit_break_reason") or "") if sid == "limit_break" else "",
+                "pool": [c.to_dict() for c in lst],
+                "hits": list(hits[-30:]),
+            })
+        return out
 
     def _pool_source(self) -> str:
         """候选来源的人话描述（电脑补种子成功 / 失败 / 未配置）。"""
