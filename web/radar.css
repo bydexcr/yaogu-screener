@@ -155,3 +155,9 @@ body.rd footer {
   .sc-metrics { gap: 8px; }
   .strat-rules { grid-template-columns: minmax(0, 1fr); }
 }
+
+.sc-wip {
+  font-size: 11px; padding: 1px 8px; border-radius: 999px;
+  color: #8a5a00; background: rgba(255, 193, 7, .16);
+  border: 1px solid rgba(199, 119, 0, .35);
+}

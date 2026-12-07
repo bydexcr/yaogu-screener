@@ -582,6 +582,12 @@ body.rd footer {
   .strat-rules { grid-template-columns: minmax(0, 1fr); }
 }
 
+.sc-wip {
+  font-size: 11px; padding: 1px 8px; border-radius: 999px;
+  color: #8a5a00; background: rgba(255, 193, 7, .16);
+  border: 1px solid rgba(255, 176, 32, .35);
+}
+
 /* ===== review.css ===== */
 /* ============================================================
    复盘页（/review）—— 结构对齐复盘设计稿：

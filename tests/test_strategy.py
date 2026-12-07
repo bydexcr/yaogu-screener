@@ -398,6 +398,42 @@ def test_strategies_registry_ids_and_order():
             assert s.get(k), "%s 缺字段 %s" % (s["id"], k)
 
 
+def test_strategies_declare_validation_status():
+    """每个策略必须声明是否通过回测，并给出证据（页面据此显示「参数待验证」）。"""
+    by = {s["id"]: s for s in S.STRATEGIES}
+    assert by["low_open"]["validated"] is True
+    assert by["limit_break"]["validated"] is True
+    assert by["sector_lead"]["validated"] is False
+    for sid, s in by.items():
+        assert s.get("evidence"), "%s 缺 evidence" % sid
+
+
+def test_limit_break_defaults_follow_backtest():
+    """炸板回封默认参数来自 400 日回测：涨≥5%、额≥10亿、开盘 −5~−2。"""
+    bars = _bars_break(rise_pct=5.5, amount=12e8)
+    d1, d2 = dates_of(bars)
+    cfg = {"high_ndays": 30}          # 只用默认值
+    cand = S.evaluate_limit_break(bars, "600000.SH", "x", d1, d2, cfg,
+                                  break_info={"open_times": 2})
+    assert cand is not None
+    # 默认开盘区间 −5~−2：-3% 命中，-6% / +1% 不命中
+    assert S.apply_trigger(cand, 10.0, 10.5, 10.2, -2.9, cfg, "limit_break") is True
+    assert S.apply_trigger(cand, 9.87, 10.5, 10.0, -6.0, cfg, "limit_break") is False
+    assert S.apply_trigger(cand, 10.6, 10.5, 10.6, 1.0, cfg, "limit_break") is False
+
+
+def test_limit_break_default_thresholds_reject_weak():
+    """涨 5% 不到 / 额 10 亿不到的炸板票，用默认参数应被剔除。"""
+    weak = _bars_break(rise_pct=4.0, amount=12e8)
+    d1, d2 = dates_of(weak)
+    assert S.evaluate_limit_break(weak, "600000.SH", "x", d1, d2, {"high_ndays": 30},
+                                  break_info={"open_times": 1}) is None
+    poor = _bars_break(rise_pct=6.0, amount=9e8)
+    d1, d2 = dates_of(poor)
+    assert S.evaluate_limit_break(poor, "600000.SH", "x", d1, d2, {"high_ndays": 30},
+                                  break_info={"open_times": 1}) is None
+
+
 def test_low_open_candidates_carry_strategy_tag():
     bars = make_bars()
     bars[-1].close = 11.0

@@ -413,6 +413,8 @@ class MobileEngine:
                             "pool_size": 0, "hit_count": 0, "deep_count": 0,
                             "confirm": 0, "broken": 0,
                             "unavailable": "手机端不计算板块资金矩阵（需电脑端在线）",
+                            "validated": bool(meta.get("validated", True)),
+                            "evidence": meta.get("evidence") or "",
                             "pool": [], "hits": []})
                 continue
             lst = pools.get(sid) or []
@@ -426,6 +428,8 @@ class MobileEngine:
                 "confirm": sum(1 for c in lst if c.sig == "confirm"),
                 "broken": sum(1 for c in lst if c.sig == "broken"),
                 "unavailable": (diag.get("limit_break_reason") or "") if sid == "limit_break" else "",
+                "validated": bool(meta.get("validated", True)),
+                "evidence": meta.get("evidence") or "",
                 "pool": [c.to_dict() for c in lst],
                 "hits": list(hits[-30:]),
             })

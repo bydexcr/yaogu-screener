@@ -21,6 +21,19 @@
     "deep_open_pct_range": [
       -15.0,
       -10.0
+    ],
+    "limit_break_t1_min_pct": 5.0,
+    "limit_break_amount_min_yi": 10.0,
+    "limit_break_open_pct_range": [
+      -5.0,
+      -2.0
+    ],
+    "lead_t1_pct_min": -3.0,
+    "lead_t1_pct_max": 6.0,
+    "lead_amount_min_yi": 3.0,
+    "lead_open_pct_range": [
+      -5.0,
+      3.0
     ]
   },
   "intraday": {

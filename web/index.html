@@ -394,9 +394,9 @@ footer{
   </div>
 
   <div class="chips">
-    <span class="chip">T-1 涨幅 &gt;8%</span><span class="chip">仅主板</span>
-    <span class="chip">T-1 成交额 ≥ 10 亿</span><span class="chip">T 日低开 −10%~−3%</span>
-    <span class="chip dim">缩量 / 30 日新高 → 仅参与评分</span><span class="chip dim">剔除 ST / 北交所</span>
+    <!-- 各策略条件已写在对应长条卡；这里只保留全局信息 -->
+    <span class="chip dim">缩量 / 30 日新高 → 仅参与评分</span>
+    <span class="chip dim">剔除 ST / 北交所</span>
     <span class="chip" id="senti" style="display:none"></span>
   </div>
 
@@ -967,8 +967,11 @@ function stratCard(s){
     s.id==="low_open" ? ["承接", s.confirm] : null,
     s.id==="low_open" ? ["走弱", s.broken] : null,
   ].filter(Boolean).map(([k,v])=>`<span class="sc-m"><i>${k}</i><b>${v ?? 0}</b></span>`).join("");
-  const bad = s.unavailable
-    ? `<span class="sc-off" title="${esc(s.unavailable)}">数据暂不可用</span>` : "";
+  const bad = [
+    s.unavailable ? `<span class="sc-off" title="${esc(s.unavailable)}">数据暂不可用</span>` : "",
+    s.validated === false
+      ? `<span class="sc-wip" title="${esc(s.evidence || "参数尚未通过回测验证")}">参数待验证</span>` : "",
+  ].filter(Boolean).join("");
   return `<article class="strat-card ${esc(s.accent||"")}" data-strat="${esc(s.id)}" tabindex="0">
     <div class="sc-main">
       <div class="sc-top">
@@ -1004,7 +1007,9 @@ function renderStratCards(st){
 
 function stratRules(s){
   const rows = [["选股条件", s.cond], ["T 日触发", s.trigger], ["卖出 / 止损", s.exit],
-                ["数据来源", s.data]].filter(r=>r[1]);
+                ["数据来源", s.data],
+                ["验证情况", (s.validated === false ? "未通过回测（参数待验证）：" : "已回测：") + (s.evidence || "")],
+               ].filter(r=>r[1]);
   return rows.map(([k,v])=>`<div class="sr-row"><span class="sr-k">${esc(k)}</span><span class="sr-v">${esc(v)}</span></div>`).join("");
 }
 

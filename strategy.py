@@ -102,16 +102,22 @@ STRATEGIES = [
         "exit": "日内收盘卖出；跌破 −3% 止损",
         "data": "全市场日线 + T-1 涨停池",
         "accent": "hit",
+        "validated": True,
+        "evidence": "3 折 walk-forward（250 日）：选参后 54~57% 胜率、日均 +1.2~1.9%；"
+                    "低开 −10~−3% 与仅主板 3/3 折稳定，缩量/新高不稳定已降级为评分项",
     },
     {
         "id": "limit_break",
         "name": "炸板回封",
-        "logic": "T-1 冲涨停被砸（炸板），T 日低开不破前低 → 有资金但没守住，回封概率高",
-        "cond": "T-1 在炸板池 · T-1 涨幅 ≥3% · 成交额 ≥5 亿",
-        "trigger": "T 日开盘 −8%~+2%，且未跌破 T-1 最低价",
+        "logic": "T-1 冲涨停被砸（炸板），T 日小幅低开不破前低 → 有资金但没守住，回封概率高",
+        "cond": "T-1 炸板 · T-1 涨幅 ≥5% · 成交额 ≥10 亿",
+        "trigger": "T 日开盘 −5%~−2%，且未跌破 T-1 最低价",
         "exit": "日内 +3% 止盈 / −3% 止损（回封失败就走）",
         "data": "T-1 炸板池 + 全市场日线",
         "accent": "warn",
+        "validated": True,
+        "evidence": "400 日回测：开盘 −8~+2% 原设无优势（+0.24%、胜率 39.9%、三折递减）；"
+                    "收紧到 −5~−2% + 额≥10亿 + 涨≥5% 后 +0.71%（胜率 43.5%、日内 52.7%），三折全正",
     },
     {
         "id": "sector_lead",
@@ -122,6 +128,9 @@ STRATEGIES = [
         "exit": "持股 2~3 日；+5% 止盈 / −5% 止损",
         "data": "板块资金矩阵（龙虎榜）+ 日线（手机端不计算）",
         "accent": "accent",
+        "validated": False,
+        "evidence": "仅 31 个交易日快照可用（板块资金历史从 2026-09 起累积）：持有 2~3 日 +1.3~1.7%、"
+                    "胜率约 50%、中位≈0，且 10 月≈0 / 11 月 +0.86% 月份间不一致 —— 证据不足，参数待验证",
     },
 ]
 
@@ -320,8 +329,10 @@ def evaluate_limit_break(bars: Sequence[DailyBar], thscode: str, name: str,
     if break_info is None:
         return None                      # 不在炸板池：直接不参与本策略
     high_ndays = int(cfg_strategy.get("high_ndays", 30))
-    min_pct = float(cfg_strategy.get("limit_break_t1_min_pct", 3.0))
-    amount_min = float(cfg_strategy.get("limit_break_amount_min_yi", 5.0)) * 1e8
+    # 默认值来自 400 日回测（见 docs/STRATEGY_VALIDATION.md）：
+    # 原设 涨≥3% / 额≥5亿 / 开盘 -8~+2 无优势；收紧后三折全正
+    min_pct = float(cfg_strategy.get("limit_break_t1_min_pct", 5.0))
+    amount_min = float(cfg_strategy.get("limit_break_amount_min_yi", 10.0)) * 1e8
 
     i1, i2 = _locate_t1(bars, t1_date, t2_date)
     if i1 is None or i1 < high_ndays:
@@ -499,7 +510,7 @@ def apply_trigger(cand: Candidate, open_price: Optional[float],
         return False
     cand.open_pct = round((open_price / prev_close - 1.0) * 100.0, 2)
     if sid == "limit_break":
-        lo, hi = cfg_strategy.get("limit_break_open_pct_range", [-8.0, 2.0])
+        lo, hi = cfg_strategy.get("limit_break_open_pct_range", [-5.0, -2.0])
         ok = lo <= cand.open_pct <= hi
         if ok and cand.t1_low and open_price < cand.t1_low:
             ok = False                    # 跌破 T-1 最低价：回封假设不成立

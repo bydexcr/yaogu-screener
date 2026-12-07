@@ -488,6 +488,8 @@ class ScreenerEngine:
                 "exit": meta.get("exit"),
                 "data": meta.get("data"),
                 "accent": meta.get("accent") or "",
+                "validated": bool(meta.get("validated", True)),
+                "evidence": meta.get("evidence") or "",
                 "pool_size": len(lst),
                 "hit_count": len(hits),
                 "deep_count": len([c for c in lst if c.zone == "deep"]) if sid == "low_open" else 0,
