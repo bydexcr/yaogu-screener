@@ -24,10 +24,21 @@ from .base import DailyBarRow, Quote, SourceError, SymbolInfo
 #   FUYAO_5003：快照超过硬过期（PT30S）——上游快照缓存过期，等一下就能拿到新的，
 #               必须用「秒级短退避」快速重试；用长退避会白等十几秒，早盘尤其难受。
 #   FUYAO_429 / FUYAO_4001：限流/配额，需要长退避。
-_RETRY_CODES = {"FUYAO_429", "FUYAO_4001", "FUYAO_5003", "CLI_NO_OUTPUT"}
-_FAST_RETRY_CODES = {"FUYAO_5003"}          # 短退避
+# 本地库被别的进程占用（DuckDB 是单写锁）——CLI 会报 CLI_INTERNAL_ERROR + "Cannot open file"。
+# 这类错误等对方释放就好，按短退避重试；仍失败时给出人话提示。
+_LOCK_HINTS = ("Cannot open file", "另一个程序正在使用", "Conflicting lock",
+               "could not set lock", "database is locked", "being used by another process")
+
+
+def _is_db_lock_error(msg: str) -> bool:
+    m = (msg or "").lower()
+    return any(h.lower() in m for h in _LOCK_HINTS)
+
+
+_RETRY_CODES = {"FUYAO_429", "FUYAO_4001", "FUYAO_5003", "CLI_NO_OUTPUT", "DB_LOCKED"}
+_FAST_RETRY_CODES = {"FUYAO_5003", "DB_LOCKED"}   # 短退避
 _SLOW_BACKOFF = (8, 13, 21)                 # 限流：越等越久
-_FAST_BACKOFF = (1.5, 3, 5)                 # 快照过期：秒级重试
+_FAST_BACKOFF = (1.5, 3, 5)                 # 快照过期 / 库被占用：秒级重试
 
 _cli_prefix: Optional[List[str]] = None
 
@@ -91,6 +102,10 @@ def _cli(args: Sequence[str], timeout: int = 90) -> dict:
             except Exception:
                 pass
         if real_code != "CLI_NO_OUTPUT":
+            if real_code == "CLI_INTERNAL_ERROR" and _is_db_lock_error(real_msg or tail):
+                raise SourceError(
+                    "本地日线库被占用（可能正在同步数据或另有引擎实例在跑）：%s"
+                    % (real_msg or tail)[:160], code="DB_LOCKED")
             raise SourceError("同花顺接口失败 %s: %s" % (real_code, real_msg or tail[:200]),
                               code=real_code)
         raise SourceError(f"hithink-finance 无输出(CLI 异常){'：' + tail if tail else ''}",
@@ -102,6 +117,11 @@ def _cli(args: Sequence[str], timeout: int = 90) -> dict:
     if not env.get("ok"):
         code = (env.get("error") or {}).get("code", "UNKNOWN")
         msg = (env.get("error") or {}).get("message", out)
+        if code == "CLI_INTERNAL_ERROR" and _is_db_lock_error(msg):
+            # 本地库被占用：不当作接口故障，改用可重试的 DB_LOCKED
+            raise SourceError(
+                "本地日线库被占用（可能正在同步数据或另有引擎实例在跑）：%s" % msg[:160],
+                code="DB_LOCKED")
         raise SourceError(f"同花顺接口失败 {code}: {msg}", code=code)
     return env
 

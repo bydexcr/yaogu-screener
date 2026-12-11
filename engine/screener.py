@@ -19,6 +19,7 @@ import argparse
 import csv
 import datetime as dt
 import json
+import os
 import sys
 import threading
 import time
@@ -938,6 +939,54 @@ def write_snapshot(engine: ScreenerEngine) -> None:
 
 
 # ---------------------------------------------------------------- 主循环
+# ---------------------------------------------------------------- 单实例保护
+# DuckDB 是单写锁：两个 screener 同时跑必然互相锁死（表现为
+# "Cannot open file ... 另一个程序正在使用此文件"）。看板端口占用检测不够——
+# Dashboard 会自动换端口(8311→8312…)，于是第二个实例照样起来了。
+# 这里用「独占字节锁」保证同一时间只有一个引擎在用这个运行目录。
+_INSTANCE_LOCK = None      # 必须保持引用，否则文件句柄被回收、锁就释放了
+
+
+def acquire_instance_lock(lock_path: Path, pid_path: Optional[Path] = None) -> bool:
+    global _INSTANCE_LOCK
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        f = open(lock_path, "a+")
+    except OSError as e:
+        print(f"[警告] 单实例锁无法打开({e})，跳过检查", flush=True)
+        return True
+    try:
+        # 必须在 0 位置加锁：'a+' 打开时文件指针在末尾，
+        # 直接 locking 会各锁各的字节，两个实例都能"加锁成功"（踩过）。
+        f.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        holder = ""
+        try:                                  # 锁住的字节读不出来，改读单独的 pid 文件
+            if pid_path and pid_path.exists():
+                holder = (pid_path.read_text(encoding="utf-8") or "").strip()
+        except Exception:
+            holder = ""
+        f.close()
+        print(f"{RED}[退出] 已有引擎实例在运行（PID {holder or '未知'}，锁文件 {lock_path}）。"
+              f"{RESET}\n        两个引擎同时扫同一个 DuckDB 会互相锁死，请先关闭旧实例。",
+              flush=True)
+        return False
+    try:
+        if pid_path:
+            pid_path.parent.mkdir(parents=True, exist_ok=True)
+            pid_path.write_text(str(os.getpid()), encoding="utf-8")
+    except Exception:
+        pass
+    _INSTANCE_LOCK = f
+    return True
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="妖股低吸选股工具(30s轮询, 同花顺主源)")
     ap.add_argument("--config", default=str(BASE / "config.json"))
@@ -962,6 +1011,12 @@ def main() -> int:
     interval = max(5, int(cfg.get("interval_seconds", 30)))
     colorize(not args.no_color)
 
+    # 单实例锁：抢不到就直接退出，避免两个进程抢 DuckDB 写锁
+    if not args.as_of:
+        if not acquire_instance_lock(BASE / "output" / f"engine{args.port or ''}.lock",
+                                     BASE / "output" / f"engine{args.port or ''}.pid"):
+            return 3
+
     engine = ScreenerEngine(cfg, db_path=args.db)
     web = None
     if cfg.get("web", {}).get("enabled", True) and not args.no_web and not args.as_of:
@@ -969,6 +1024,14 @@ def main() -> int:
         web = start_dashboard(engine, host=cfg["web"].get("host", "127.0.0.1"),
                               port=args.port or cfg["web"].get("port", 8311),
                               token=cfg["web"].get("token", ""))
+        if not web:
+            # 端口被占：几乎一定是已经有一个引擎在跑（或用别的程序占着端口）。
+            # 这时继续启动只会两个进程同时打开 DuckDB → 互相锁死、报
+            # "Cannot open file ... 另一个程序正在使用此文件"。宁可立刻退出。
+            print(f"{RED}[退出] 看板端口被占用（{args.port or cfg['web'].get('port', 8311)}），"
+                  f"疑似已有引擎在运行。请先关闭旧实例；若只想无看板跑回测，加 --no-web。{RESET}",
+                  flush=True)
+            return 3
         if web:
             ip = lan_ip()
             if ip and cfg["web"].get("host", "127.0.0.1") not in ("127.0.0.1", "localhost"):

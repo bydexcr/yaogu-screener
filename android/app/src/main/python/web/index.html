@@ -836,7 +836,8 @@ async function refresh(){
     const [lo,hi]=st.open_range||[-8,-5];
     if(hs.length && hs[0].hit_time && !seenHits.has(hs[0].hit_time+hs[0].thscode)){
       seenHits.add(hs[0].hit_time+hs[0].thscode); beep();
-      const c=$("#hitcard"); c.classList.remove("flash"); void c.offsetWidth; c.classList.add("flash");
+      // 卡片化改版后 #hitcard 已不存在；命中时闪一下第一张策略卡（没有也不报错）
+      const fc=document.querySelector(".strat-card"); if(fc){ fc.classList.remove("flash"); void fc.offsetWidth; fc.classList.add("flash"); }
     }
     if(hs.length){
       $("#timeline").innerHTML=hs.map(h=>`
