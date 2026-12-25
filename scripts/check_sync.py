@@ -25,7 +25,7 @@ APK_MOBILE = APK_PY / "mobile"
 RUNTIME_WEB = [
     "__init__.py", "dashboard.py",
     "stock_data.py", "stock_analysis.py", "stock_market.py", "stock_review.py",
-    "hit_log.py", "market_text.py",
+    "hit_log.py", "hit_ledger.py", "market_text.py",
     "nav.css", "nav.js", "overview.html", "overview.css", "overview.js",
     "analysis.css",
     "radar.css",
@@ -35,7 +35,6 @@ RUNTIME_WEB = [
     "watchlist_store.py", "watchlist.html", "watchlist.css", "watchlist.js",
     "holdings.py",
     "watch-core.js", "watchlist_assets.py",
-    "build_watchlist_assets.py",
     "index.html", "index_html.py", "radar-dark.css",
     "theme.js", "theme_assets.py",
 ]
@@ -43,7 +42,7 @@ DEV_ONLY = [
     "_part_head.js", "_part_control.js", "_part_mobile.css", "_part_desktop.css",
     "_part_sections.css", "build_stock_frontend.py", "build_index_html.py",
     "build_review_assets.py", "build_theme_assets.py", "build_dark_theme.py",
-    "dev_server.py",
+    "build_watchlist_assets.py", "dev_server.py",
 ]
 
 

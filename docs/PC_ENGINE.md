@@ -175,7 +175,7 @@ python -X utf8 grid_search.py --to 2026-09-03 --horizon 3            # 低开区
 （C1~C5 全满足）时高亮 + 蜂鸣提醒。候选池按**综合评分**排序（连板高度/缩量程度/封板早晚/
 成交额规模加权），并显示**成色**（首板/2连板…或“大涨”）与**封板时间/封单/涨停原因**。
 
-同时自动开启本地网页看板（默认 <http://127.0.0.1:8311>），3 秒自动刷新，展示：阶段徽标
+同时自动开启本地网页看板（固定 <http://127.0.0.1:8321>），3 秒自动刷新，展示：阶段徽标
 （盘前/集合竞价/连续竞价/午间休市/已收盘）、情绪面板、候选池（评分/成色/题材列，悬停题材看涨停原因）、
 命中时间线与声音提醒。
 
@@ -184,7 +184,7 @@ python -X utf8 grid_search.py --to 2026-09-03 --horizon 3            # 低开区
 13:00-15:00，按 interval) → 午间休市(11:30-13:00) → 已收盘(≥15:00，如需可自动增量同步本地库供次日使用)。
 
 **网页显示两种方式：**
-1. 实时看板：工具运行时打开 <http://127.0.0.1:8311>（控制台会打印地址）；
+1. 实时看板：工具运行时打开 <http://127.0.0.1:8321>（控制台会打印地址）；
 2. 静态快照：每轮自动把最新状态内嵌生成 `output/latest.html`，
    无需 Python 服务，浏览器**双击该文件**即可查看最近一轮结果（标题会标注“快照”）。
 
@@ -213,7 +213,7 @@ Stop-Process -Id (Get-Content 'D:`DeepSeek_workspace`yaogu_screener`output`scree
 **开机/登录自启（已配置）**
 - 登录启动项：`%APPDATA%`Microsoft`Windows`Start` Menu`Programs`Startup`YaoguScreener.cmd``
   → 隐藏启动 `watchdog_screener.ps1`；
-- 看门狗：每 60 秒检查 8311 端口，掉线即调用 `start_screener.ps1` 重新拉起（幂等，不会重复启动）；
+- 看门狗：每 60 秒检查 8321 端口，掉线即调用 `start_screener.ps1` 重新拉起（幂等，不会重复启动）；
 - 相关脚本：`start_screener.ps1`（启动并记录真实监听 PID）、`stop_screener.ps1`（停止）、
   `watchdog_screener.ps1`（保活，日志 `output`watchdog.log``）；
 - 实测自愈：手动杀掉进程后 **21 秒**自动恢复服务。

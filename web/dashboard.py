@@ -773,6 +773,27 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             self._send(200, body, "application/json; charset=utf-8", etag=etag)
             return
+        if path.startswith("/api/sound"):
+            eng = self._engine
+            raw = (qs.get("on", [""])[0] or "").strip().lower()
+            if raw in ("1", "true", "on", "yes"):
+                desired = True
+            elif raw in ("0", "false", "off", "no"):
+                desired = False
+            elif raw == "":
+                cur = bool(getattr(eng, "sound_enabled", True)
+                           and not getattr(eng, "sound_cli_disabled", False))
+                self._json({"ok": True, "sound": cur})
+                return
+            else:
+                self._json({"ok": False, "error": "参数 on 只能是 1/0"}, 400)
+                return
+            if eng is None or not hasattr(eng, "set_sound_enabled"):
+                self._json({"ok": False, "error": "当前引擎不支持动态声音开关"}, 501)
+                return
+            sound = bool(eng.set_sound_enabled(desired))
+            self._json({"ok": True, "sound": sound})
+            return
         if path.startswith("/api/diag"):
             self._json(self._safe(api_diag))
             return
@@ -937,11 +958,13 @@ class _Handler(BaseHTTPRequestHandler):
 
 class Dashboard:
     def __init__(self, get_state: Callable[[], str], host: str = "127.0.0.1",
-                 port: int = 8311, token: str = "", engine=None):
+                 port: int = 8311, token: str = "", engine=None,
+                 strict_port: bool = False):
         self.engine = engine
         self.host = host
         self.port = port
         self.token = token or ""
+        self.strict_port = bool(strict_port)
         self.get_state = get_state
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -949,7 +972,8 @@ class Dashboard:
     def start(self) -> "Dashboard":
         page_html = _load_index_html()
 
-        for p in range(self.port, self.port + 20):
+        ports = [self.port] if self.strict_port else range(self.port, self.port + 20)
+        for p in ports:
             try:
                 self._httpd = ThreadingHTTPServer((self.host, p), _Handler)
                 self.port = p
@@ -957,7 +981,8 @@ class Dashboard:
             except OSError:
                 continue
         if not self._httpd:
-            raise RuntimeError(f"网页看板端口被占用（{self.host}:{self.port}~{self.port + 19}）")
+            span = str(self.port) if self.strict_port else f"{self.port}~{self.port + 19}"
+            raise RuntimeError(f"网页看板端口被占用（{self.host}:{span}）")
         # 交给 server 实例：普通函数/绑定方法都能正确调用，多个 Dashboard 也互不影响
         self._httpd.dashboard_state = self.get_state
         self._httpd.dashboard_html = page_html
@@ -1042,14 +1067,14 @@ def _effective_token(host: str, token: str) -> str:
 
 
 def start_dashboard(engine, host: str = "127.0.0.1", port: int = 8311,
-                    token: str = "") -> Dashboard | None:
+                    token: str = "", strict_port: bool = False) -> Dashboard | None:
     eff = _effective_token(host, token)
     if eff and eff != (token or "").strip():
         print(f"[看板] 监听 {host} 且未设置令牌，已自动生成: {eff}"
               f"（访问时需带 ?token={eff}）")
     try:
         dash = Dashboard(get_state=engine.state_json, host=host, port=port, token=eff,
-                         engine=engine)
+                         engine=engine, strict_port=strict_port)
         dash.start()
         return dash
     except Exception as e:

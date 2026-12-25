@@ -4,29 +4,58 @@ strategy.py —— 妖股低吸选股策略核心（纯逻辑，无 IO）
 
 条件（T 为当前交易日，T-1/T-2 为往前数第 1/2 个交易日）：
   C1  T-1 涨停 或 涨幅 > t1_gain_min_pct%(默认 8.0)
-  C2  [可选] T-1 成交量 < T-2 成交量，由 t1_volume_lt_t2 控制（默认 True）
+  C2  [可选] T-1 成交量 < T-2 成交量，由 t1_volume_lt_t2 控制（默认 False）
   C3  [可选] T-1 收盘价创出 high_ndays(默认 30) 日新高，由 require_new_high 控制
-      （默认 True：纯函数层保持旧行为；实际引擎配置已关闭，改为评分项）
-  C4  T-1 成交额 >= t1_amount_min_yi 亿元(默认 5.0)
-  C5  T 日开盘涨跌幅 ∈ t_open_pct_range(默认 [-8, -5]，即低开 5%~8%)
+      （默认 False：降级为评分项）
+  C4  T-1 成交额 >= t1_amount_min_yi 亿元(默认 10.0)
+  C5  T 日开盘涨跌幅 ∈ t_open_pct_range(默认 [-10, -3])
 
-过滤：剔除 ST / 北交所；only_main_board 为 True 时只留主板。
+过滤：剔除 ST / 北交所；only_main_board 默认 True，只留主板。
 
 【2026-11 策略调整】离线 walk-forward（250 个交易日 / 31007 条 C1 样本）显示：
   · 低开窗口 -10~-3% 的样本外胜率比 -8~-5% 高约 7pp，深低开(<=-5%)反而最差
   · 仅主板 优于含双创（双创在低吸里胜率 <36%）
   · 缩量 / 30 日新高 在不同折里被选进又被剔除，稳定性差 → 降级为评分项
-  因此引擎配置改为：关闭 C2/C3 硬过滤、只做主版、成交额 >=10 亿、低开 -10~-3%。
-  纯函数层保留开关，便于回测对照组。
+  因此 DEFAULT_STRATEGY_CONFIG 采用：关闭 C2/C3 硬过滤、只做主版、成交额 >=10 亿、
+  低开 -10~-3%。调用方仍可显式传入旧参数作为回测对照组。
 """
 from __future__ import annotations
 
+from copy import deepcopy
 import re
 from dataclasses import dataclass, field, asdict
 from typing import Optional, Sequence
 
 ST_RE = re.compile(r"ST", re.IGNORECASE)
 BJ_CODE_RE = re.compile(r"^(?:4[3-9]\d{4}|8[3-9]\d{4}|920\d{3})$")
+
+# 所有运行入口共享的唯一推荐参数。调用方只需覆盖自己关心的键，
+# 缺失键不会再静默退回 2026-11 调整前的旧口径。
+DEFAULT_STRATEGY_CONFIG = {
+    "t1_gain_min_pct": 8.0,
+    "t1_volume_lt_t2": False,
+    "require_new_high": False,
+    "only_main_board": True,
+    "high_ndays": 30,
+    "t1_amount_min_yi": 10.0,
+    "t_open_pct_range": [-10.0, -3.0],
+    "deep_open_pct_range": [-15.0, -10.0],
+    "limit_break_t1_min_pct": 5.0,
+    "limit_break_amount_min_yi": 10.0,
+    "limit_break_open_pct_range": [-5.0, -2.0],
+    "lead_t1_pct_min": -3.0,
+    "lead_t1_pct_max": 6.0,
+    "lead_amount_min_yi": 3.0,
+    "lead_open_pct_range": [-5.0, 3.0],
+}
+
+
+def strategy_config(overrides: Optional[dict] = None) -> dict:
+    """返回补全后的策略配置副本；不修改 DEFAULT_STRATEGY_CONFIG 或入参。"""
+    out = deepcopy(DEFAULT_STRATEGY_CONFIG)
+    if overrides:
+        out.update(deepcopy(overrides))
+    return out
 
 
 # ---------------------------------------------------------------- 代码/板块工具
@@ -323,17 +352,18 @@ def evaluate_limit_break(bars: Sequence[DailyBar], thscode: str, name: str,
     break_info 来自 T-1 炸板池（可选）：含 最高涨幅/封板时长/炸板时间 等，
     有则写进 extra 供页面展示。
     """
+    cfg = strategy_config(cfg_strategy)
     if exclude_bj and is_bj(thscode):
         return None
     if exclude_st and is_st(name):
         return None
     if break_info is None:
         return None                      # 不在炸板池：直接不参与本策略
-    high_ndays = int(cfg_strategy.get("high_ndays", 30))
+    high_ndays = int(cfg["high_ndays"])
     # 默认值来自 400 日回测（见 docs/STRATEGY_VALIDATION.md）：
     # 原设 涨≥3% / 额≥5亿 / 开盘 -8~+2 无优势；收紧后三折全正
-    min_pct = float(cfg_strategy.get("limit_break_t1_min_pct", 5.0))
-    amount_min = float(cfg_strategy.get("limit_break_amount_min_yi", 10.0)) * 1e8
+    min_pct = float(cfg["limit_break_t1_min_pct"])
+    amount_min = float(cfg["limit_break_amount_min_yi"]) * 1e8
 
     i1, i2 = _locate_t1(bars, t1_date, t2_date)
     if i1 is None or i1 < high_ndays:
@@ -351,6 +381,7 @@ def evaluate_limit_break(bars: Sequence[DailyBar], thscode: str, name: str,
         "break_time": break_info.get("break_time") or "",
         "turnover_ratio_pct": break_info.get("turnover_ratio_pct"),
         "reason": break_info.get("reason") or "",
+        "reconstructed": bool(break_info.get("reconstructed")),
     }
     cand.reason_text = "T-1 炸板（开板 %s 次 · 首封 %s），收 %+.2f%%，T 日低开不破 %.2f 可接" % (
         break_info.get("open_times") if break_info.get("open_times") is not None else "—",
@@ -366,17 +397,18 @@ def evaluate_sector_lead(bars: Sequence[DailyBar], thscode: str, name: str,
 
     sector_name/sector_info 由引擎从板块资金矩阵的「资金先行」象限取。
     """
+    cfg = strategy_config(cfg_strategy)
     if exclude_bj and is_bj(thscode):
         return None
     if exclude_st and is_st(name):
         return None
     if not sector_name:
         return None                      # 不在资金先行板块里
-    high_ndays = int(cfg_strategy.get("high_ndays", 30))
-    lo = float(cfg_strategy.get("lead_t1_pct_min", -3.0))
-    hi = float(cfg_strategy.get("lead_t1_pct_max", 6.0))
-    amount_min = float(cfg_strategy.get("lead_amount_min_yi", 3.0)) * 1e8
-    main_only = bool(cfg_strategy.get("only_main_board", False))
+    high_ndays = int(cfg["high_ndays"])
+    lo = float(cfg["lead_t1_pct_min"])
+    hi = float(cfg["lead_t1_pct_max"])
+    amount_min = float(cfg["lead_amount_min_yi"]) * 1e8
+    main_only = bool(cfg["only_main_board"])
     if main_only and board_key(thscode) != "main":
         return None
 
@@ -412,17 +444,18 @@ def evaluate_stock(bars: Sequence[DailyBar], thscode: str, name: str,
                    exclude_st: bool = True, exclude_bj: bool = True) -> Optional[Candidate]:
     """对单只股票做 C1~C4 判定。bars 为该股升序日线（须覆盖 T-1 往前至少 high_ndays 个交易日）。
     返回通过者(Candidate)或 None。"""
+    cfg = strategy_config(cfg_strategy)
     if exclude_bj and is_bj(thscode):
         return None
     if exclude_st and is_st(name):
         return None
 
-    high_ndays = int(cfg_strategy.get("high_ndays", 30))
-    min_gain = float(cfg_strategy.get("t1_gain_min_pct", 8.0))
-    amount_min = float(cfg_strategy.get("t1_amount_min_yi", 5.0)) * 1e8
-    vol_lt = bool(cfg_strategy.get("t1_volume_lt_t2", True))
-    need_high = bool(cfg_strategy.get("require_new_high", True))
-    main_only = bool(cfg_strategy.get("only_main_board", False))
+    high_ndays = int(cfg["high_ndays"])
+    min_gain = float(cfg["t1_gain_min_pct"])
+    amount_min = float(cfg["t1_amount_min_yi"]) * 1e8
+    vol_lt = bool(cfg["t1_volume_lt_t2"])
+    need_high = bool(cfg["require_new_high"])
+    main_only = bool(cfg["only_main_board"])
     if main_only and board_key(thscode) != "main":
         return None
 
@@ -496,9 +529,10 @@ def apply_trigger(cand: Candidate, open_price: Optional[float],
     """按策略判定 T 日是否触发（命中），并写入开盘/现价等动态字段。
 
     · low_open    ：开盘涨跌幅 ∈ t_open_pct_range（默认 -10~-3）
-    · limit_break ：开盘 ∈ limit_break_open_pct_range（默认 -8~+2）且开盘不跌破 T-1 最低价
+    · limit_break ：开盘 ∈ limit_break_open_pct_range（默认 -5~-2）且开盘不跌破 T-1 最低价
     · sector_lead ：开盘 ∈ lead_open_pct_range（默认 -5~+3）
     """
+    cfg = strategy_config(cfg_strategy)
     sid = strategy_id or cand.strategy or "low_open"
     meta = strategy_meta(sid)
     cand.open_price = open_price
@@ -511,7 +545,7 @@ def apply_trigger(cand: Candidate, open_price: Optional[float],
         return False
     cand.open_pct = round((open_price / prev_close - 1.0) * 100.0, 2)
     if sid == "limit_break":
-        lo, hi = cfg_strategy.get("limit_break_open_pct_range", [-5.0, -2.0])
+        lo, hi = cfg["limit_break_open_pct_range"]
         ok = lo <= cand.open_pct <= hi
         if ok and cand.t1_low and open_price < cand.t1_low:
             ok = False                    # 跌破 T-1 最低价：回封假设不成立
@@ -520,10 +554,10 @@ def apply_trigger(cand: Candidate, open_price: Optional[float],
         cand.extra["t1_low"] = cand.t1_low
         return cand.hit
     if sid == "sector_lead":
-        lo, hi = cfg_strategy.get("lead_open_pct_range", [-5.0, 3.0])
+        lo, hi = cfg["lead_open_pct_range"]
         cand.hit = bool(lo <= cand.open_pct <= hi)
         return cand.hit
-    lo, hi = cfg_strategy.get("t_open_pct_range", [-8.0, -5.0])
+    lo, hi = cfg["t_open_pct_range"]
     cand.hit = bool(lo <= cand.open_pct <= hi)
     return cand.hit
 
@@ -535,7 +569,8 @@ def apply_cond5(cand: Candidate, open_price: Optional[float],
     if cand.strategy and cand.strategy != "low_open":
         return apply_trigger(cand, open_price, prev_close, last_price, last_pct,
                              cfg_strategy, cand.strategy)
-    lo, hi = cfg_strategy.get("t_open_pct_range", [-8.0, -5.0])
+    cfg = strategy_config(cfg_strategy)
+    lo, hi = cfg["t_open_pct_range"]
     cand.open_price = open_price
     cand.prev_close = prev_close
     cand.last_price = last_price

@@ -60,6 +60,41 @@ HTML = r"""<!DOCTYPE html>
   <p class="wl-foot" id="wlFoot"></p>
 </main>
 
+<div class="settings-mask" id="settingsMask" hidden>
+  <div class="settings-sheet" role="dialog" aria-modal="true" aria-label="设置">
+    <h3>设置</h3>
+    <p class="sub">偏好保存在本机浏览器，五个页面共用。</p>
+    <div class="settings-row">
+      <div>
+        <div class="lbl">界面主题</div>
+        <div class="hint">深色适合盯盘，浅色适合白天</div>
+      </div>
+      <div class="seg" id="themeSeg">
+        <button type="button" data-theme="light">浅色</button>
+        <button type="button" data-theme="dark">深色</button>
+      </div>
+    </div>
+    <div class="settings-row">
+      <div>
+        <div class="lbl">声音提醒</div>
+        <div class="hint">选股新命中时播放提示音</div>
+      </div>
+      <div class="seg" id="soundSeg">
+        <button type="button" data-sound="1">开启</button>
+        <button type="button" data-sound="0">关闭</button>
+      </div>
+    </div>
+    <div class="settings-row" id="apiRow" hidden>
+      <div>
+        <div class="lbl">数据接口与阈值</div>
+        <div class="hint">同花顺 API Key · 轮询间隔 · 低开区间</div>
+      </div>
+      <button class="btn-ghost" id="apiOpen" type="button">打开</button>
+    </div>
+    <div class="settings-foot"><button class="btn-ghost" id="settingsClose" type="button">关闭</button></div>
+  </div>
+</div>
+
 <script src="/theme.js"></script>
 <script src="/nav.js"></script>
 <script src="/watchlist.js"></script>

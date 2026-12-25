@@ -7,7 +7,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from strategy import (Candidate, DailyBar, board_key, enrich_with_limit_pool,  # noqa
                       evaluate_stock, is_bj, is_limit_up_like, is_new_high, is_st)
 
-CFG = {"high_ndays": 30, "t1_gain_min_pct": 8.0, "t1_amount_min_yi": 5.0, "t1_volume_lt_t2": True}
+CFG = {"high_ndays": 30, "t1_gain_min_pct": 8.0, "t1_amount_min_yi": 5.0,
+       "t1_volume_lt_t2": True, "require_new_high": True, "only_main_board": False}
 D1, D2 = "2026-09-08", "2026-09-07"
 
 

@@ -35,10 +35,16 @@ def test_web_files_include_strategy_and_web():
     assert "web/index.html" in rels
 
 
+def test_mobile_files_include_rest_client():
+    rels = {rel for _, rel in IE.mobile_files()}
+    assert "mobile/rest_client.py" in rels
+    assert "mobile/config_mobile.json" in rels
+
+
 def test_install_into_empty_dir(tmp_path):
     assert IE.main(["--target", str(tmp_path)]) == 0
     for rel in ("screener.py", "datasource/hithink_source.py", "strategy.py",
-                "web/dashboard.py", "config.json"):
+                "mobile/rest_client.py", "web/dashboard.py", "config.json"):
         assert (tmp_path / rel).exists(), "没铺出 " + rel
     # config.json 由模板生成
     cfg = (tmp_path / "config.json").read_text(encoding="utf-8")

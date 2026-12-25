@@ -84,7 +84,7 @@ HTML = r"""<!DOCTYPE html>
 <div class="settings-mask" id="settingsMask" hidden>
   <div class="settings-sheet" role="dialog" aria-modal="true" aria-label="设置">
     <h3>设置</h3>
-    <p class="sub">偏好保存在本机浏览器，四个页面共用。</p>
+    <p class="sub">偏好保存在本机浏览器，五个页面共用。</p>
     <div class="settings-row">
       <div>
         <div class="lbl">界面主题</div>
@@ -93,6 +93,16 @@ HTML = r"""<!DOCTYPE html>
       <div class="seg" id="themeSeg">
         <button type="button" data-theme="light"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.1 5.1l1.4 1.4M17.5 17.5l1.4 1.4M18.9 5.1l-1.4 1.4M6.5 17.5l-1.4 1.4"/></svg>浅色</button>
         <button type="button" data-theme="dark"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 13.4A8.2 8.2 0 1 1 10.6 3.5a6.6 6.6 0 0 0 9.9 9.9z"/></svg>深色</button>
+      </div>
+    </div>
+    <div class="settings-row">
+      <div>
+        <div class="lbl">声音提醒</div>
+        <div class="hint">选股新命中时播放提示音</div>
+      </div>
+      <div class="seg" id="soundSeg">
+        <button type="button" data-sound="1">开启</button>
+        <button type="button" data-sound="0">关闭</button>
       </div>
     </div>
     <div class="settings-row" id="apiRow" hidden>
@@ -931,13 +941,16 @@ JS = r"""(function () {
   function hitRow(r) {
     const status = r.status === 'done' ? '已验证' : (r.status === 'pending' ? '待验证' : '无日线');
     const zone = r.zone === 'deep' ? '深水' : '主栏';
+    const strat = ({ low_open: '低吸反包', limit_break: '炸板回封',
+                     sector_lead: '板块资金先行' })[r.strategy] || r.strategy || '低吸反包';
+    const tag = r.strategy && r.strategy !== 'low_open' ? strat : strat + '·' + zone;
     // 日志里的开盘涨幅来自 09:25 快照，可能还停在前一日；与真实开盘价差得多就标出来
     const warn = r.suspect
       ? ` title="日志记的开盘涨幅 ${fpct(r.open_pct)}，当日真实开盘 ${fpct(r.gap_real)}；收益按真实开盘价计算"`
       : '';
     const mark = r.suspect ? '<b class="sus">⚠</b>' : '';
     return `<span>${esc(String(r.date || '').slice(5))}</span>
-      <span class="nm" data-code="${esc(r.thscode)}"${warn}>${mark}${esc(r.name || r.thscode)}<small>${esc(zone)}</small><button class="wstar" type="button" data-watch="${esc(r.thscode)}" title="加自选">★</button></span>
+      <span class="nm" data-code="${esc(r.thscode)}"${warn}>${mark}${esc(r.name || r.thscode)}<small>${esc(tag)}</small><button class="wstar" type="button" data-watch="${esc(r.thscode)}" title="加自选">★</button></span>
       <span>${fpct(r.open_pct, 1)}</span>
       <span>${n2(r.buy)}</span>
       <span class="${cls(r.r0)}">${fpct(r.r0)}</span>

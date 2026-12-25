@@ -2,11 +2,12 @@
 
 本地运行的 A 股看板：同花顺 REST 直连、**零第三方依赖**，一个 Web 层同时服务电脑浏览器和安卓 App 的 WebView。
 
-三个页面：
+五个页面：
 
 | 页面 | 内容 |
 |---|---|
-| **个股分析** `/` | 市场全景（涨跌分布 / 热门板块 / 涨停·跌停·炸板池 / 连板梯队 / 热股榜·龙虎榜·成交额榜）+ 搜股后的 16 章深度分析 |
+| **市场全景** `/` | 涨跌分布 / 热门板块 / 涨停·跌停·炸板池 / 连板梯队 / 热股榜·龙虎榜·成交额榜 |
+| **个股分析** `/stock` | 搜股后的 16 章深度分析 |
 | **自选股** `/watchlist` | 自选列表：实时行情 + T-1 涨幅 + **今日是否在雷达池（候选/命中/深水/承接/走弱）** + 备注；拖拽排序、批量粘贴导入、CSV 导出。电脑端为主库，手机端配置电脑地址后自动同步 |
 | **选股** `/radar` | 多策略选股：**低吸反包**（T-1 涨停/大涨 → T 日低开 −10%~−3%）、**炸板回封**（T-1 炸板 → T 日低开不破前低）、**板块资金先行**（龙虎榜净买但板块未涨的潜伏）；每个策略一张长条卡，点击看候选池/命中时间线/规则 |
 | **复盘** `/review` | 当日盘面复盘：一句话总收口 / 盘型环境 / 资金流证据 / 主线轮动 / 高度单元 / 四分层 / 次日观察与证伪 / 股票池更新 / 风险边界 |
@@ -15,15 +16,14 @@
 
 | 路径 | 作用 |
 |---|---|
-| `web/` | **Web 层（唯一源）**：三个页面 + 零依赖 HTTP 服务 + 数据层 + 分析/复盘引擎 |
+| `web/` | **Web 层（唯一源）**：五个页面 + 零依赖 HTTP 服务 + 数据层 + 分析/复盘引擎 |
 | `engine/` | **PC 引擎源码**：主循环 / 板块资金 / 提醒 / 回测 / 行情源；用 `python scripts/install_engine.py` 铺到运行目录（`--check` 检测漂移） |
 | `mobile/` | 手机端主循环（REST 直连，不依赖 DuckDB）+ 系统通知 |
 | `strategy.py` | 低吸策略纯函数（C1~C5 条件、日内承接/走弱判定、候选评分） |
 | `android/` | 安卓壳：Chaquopy + WebView + 前台服务 + 设置页 |
 | `scripts/check_sync.py` | 校验 `web/` ↔ `android/.../web/` ↔ `mobile/` ↔ `strategy.py` 一致 |
 | `.github/workflows/` | `build-apk.yml` 云构建 APK；`check.yml` 语法 / 生成物一致 / 副本一致 |
-| `engine/` | **PC 引擎源码**（screener / 板块资金 / 提醒 / 回测 / 行情源），见 [engine/README.md](engine/README.md) |
-| `scripts/install_engine.py` | 把 `engine/` + `web/` + `strategy.py` 铺到运行目录；`--check` 检测漂移 |
+| `scripts/install_engine.py` | 把 `engine/` + `mobile/` + `web/` + `strategy.py` 铺到运行目录；`--check` 检测漂移 |
 | `docs/PC_ENGINE.md` | PC 引擎使用说明 |
 
 ## 二、PC 引擎怎么跑起来
@@ -37,7 +37,7 @@ python scripts/install_engine.py --target D:\xxx # 指定运行目录
 python scripts/install_engine.py --check          # 只对比不写盘（漂移检测）
 ```
 
-它会写入 `engine/*.py`、`engine/datasource/*`、`web/`（运行时清单）、`strategy.py`；
+它会写入 `engine/*.py`、`engine/datasource/*`、`mobile/` 运行时、`web/`（运行时清单）、`strategy.py`；
 **不会覆盖** 已存在的 `config.json`（里面可能是 API Key / 令牌），也不碰 `data/` 与 `output/`。
 
 运行需要这些**本地资源**（不进仓库，属于本机数据）：
@@ -68,7 +68,7 @@ python web/dev_server.py      # http://127.0.0.1:8399
 ```
 
 这是**联调模式**：个股分析与复盘可以用真实数据看，妖股雷达页只有骨架（没有候选池引擎）。
-要看完整功能请装 App，或使用 PC 项目的引擎（不在本仓库）。
+要看完整功能请装 App，或把本仓库引擎铺设到运行目录。
 
 ## 四、数据与口径（摘要）
 

@@ -13,6 +13,7 @@
 铺什么
     engine/*.py           → <target>/*.py
     engine/datasource/*   → <target>/datasource/
+    mobile/*.py + config  → <target>/mobile/       ← PC 网页数据层复用 rest_client
     web/（运行时清单）    → <target>/web/        ← 与 web/ 保持唯一源，不复制两份
     strategy.py           → <target>/strategy.py
 
@@ -61,6 +62,18 @@ def web_files() -> list[tuple[Path, str]]:
     return out
 
 
+def mobile_files() -> list[tuple[Path, str]]:
+    """返回 mobile 运行时文件；PC 版 stock_data 也依赖 mobile/rest_client.py。"""
+    out: list[tuple[Path, str]] = []
+    mobile = ROOT / "mobile"
+    for p in sorted(mobile.glob("*.py")):
+        out.append((p, "mobile/" + p.name))
+    cfg = mobile / "config_mobile.json"
+    if cfg.exists():
+        out.append((cfg, "mobile/config_mobile.json"))
+    return out
+
+
 def _same(a: Path, b: Path) -> bool:
     try:
         return a.exists() and b.exists() and filecmp.cmp(a, b, shallow=False)
@@ -77,7 +90,7 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     target = Path(args.target).expanduser().resolve()
-    jobs = engine_files() + web_files()
+    jobs = engine_files() + mobile_files() + web_files()
 
     if args.check:
         drift = []

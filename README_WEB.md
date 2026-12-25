@@ -1,18 +1,20 @@
 # Web 层：看板功能与前端工程
 
-> 这一份讲**页面本身**：三个页面各有什么、接口怎么调、版式与主题怎么切、前端产物怎么生成、改完要同步到哪。
+> 这一份讲**页面本身**：五个页面各有什么、接口怎么调、版式与主题怎么切、前端产物怎么生成、改完要同步到哪。
 > 打包安装看 [README_APP.md](README_APP.md)；改动流程速查看 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 Web 层是**零第三方依赖**的：`web/dashboard.py` 用标准库 `ThreadingHTTPServer` 起服务，
 页面是原生 HTML/CSS/JS（无框架、无 CDN），数据由 `web/stock_data.py` 直连同花顺 REST 取得。
 同一套页面同时服务**电脑浏览器**和**手机 App 的 WebView**（App 只是把本机 `127.0.0.1:8311` 装进 WebView）。
 
-## 一、三个页面
+## 一、五个页面
 
 | 路径 | 页面 | 说明 |
 |---|---|---|
-| `/` | **个股分析** | 市场全景（涨跌分布 / 热门板块 / 涨停·跌停·炸板池 / 连板梯队 / 热股榜·飙升榜·龙虎榜·成交额榜）+ 搜索个股后的 16 章深度分析 |
-| `/radar` | **妖股雷达** | 原低吸看板：候选池、低开命中时间线、深水副栏、承接/走弱动态、情绪与板块资金矩阵 |
+| `/` | **市场全景** | 涨跌分布 / 热门板块 / 涨停·跌停·炸板池 / 连板梯队 / 热股榜·龙虎榜·成交额榜 |
+| `/stock` | **个股分析** | 搜索个股后的 16 章深度分析 |
+| `/radar` | **选股** | 低吸反包 / 炸板回封 / 板块资金先行，多策略候选池、命中时间线与资金矩阵 |
+| `/watchlist` | **自选股** | 实时行情、T-1 涨幅、候选状态、备注、持仓成本数量与盈亏汇总 |
 | `/review` | **复盘** | 当日盘面复盘：1 一句话总收口 / 2 盘型环境 / 2.5 资金流证据 / 4 主线轮动 / 4.5 连板高度 / 4.6 连板梯队 / 6 四分层 / 10 次日观察与证伪 / 12 股票池更新 / 13 风险边界 |
 
 顶部导航三个 Tab 在 `≥900px` 是**像素级对齐**的（同一套三段网格 `260px | 导航 | 右侧`，统一 `min-height:76px`、
@@ -32,6 +34,8 @@ Web 层是**零第三方依赖**的：`web/dashboard.py` 用标准库 `Threading
 | `GET /api/review[?date=YYYY-MM-DD][&force=1]` | 当日复盘；`date` 查历史存档，`force=1` 强制重算 |
 | `GET /api/review/dates` | 已存档的复盘日期列表 |
 | `GET /api/state` | 引擎状态（妖股雷达用）；带 `ETag`，`If-None-Match` 命中时回 **304 且无 body** |
+| `GET /api/sound[?on=1/0]` | 读取或切换 PC 引擎提示音，并写回 `config.json → sound` |
+| `GET /api/hits[?days=30]` | 历史命中回顾；合并统一账本与旧日志，按策略/区间统计收益 |
 | `GET /api/diag` | 环境自检：Python 版本、服务目录、已加载模块、板块索引状态与缓存目录、Key 是否可取到、后台任务日志、最近错误 |
 
 > 安全：看板默认只监听 `127.0.0.1`；若配置成 `0.0.0.0` 或局域网 IP 且没设 token，
@@ -91,7 +95,7 @@ Web 层是**零第三方依赖**的：`web/dashboard.py` 用标准库 `Threading
 ## 五、主题：浅色（默认）/ 深色
 
 - 入口在**设置面板**：桌面端顶栏最右 ⚙ → 「界面主题：浅色 / 深色」；手机端走原生设置页（见 README_APP.md）。
-- 选择写 `localStorage['yaogu.theme']`，三页共用；也支持 `?theme=dark` / `?theme=light`（还有 `?sheet=1` 直接打开设置面板，便于排障）。
+- 选择写 `localStorage['yaogu.theme']`，五个页面共用；也支持 `?theme=dark` / `?theme=light`（还有 `?sheet=1` 直接打开设置面板，便于排障）。
 - 深色样式表用 `media="not all" → all` 预加载切换，**同一帧生效、无闪白**。
 
 | 令牌 | 浅色 | 深色 |
@@ -115,7 +119,7 @@ Web 层是**零第三方依赖**的：`web/dashboard.py` 用标准库 `Threading
 
 ## 六、前端产物与生成脚本
 
-`web/` 里有 4 份**内嵌副本**（把 html/css/js 塞进 `.py` 字符串，供 APK 在文件缺失时兜底）
+`web/` 里有 5 份**内嵌副本**（把 html/css/js 塞进 `.py` 字符串，供 APK 在文件缺失时兜底）
 + 2 份深色样式，全部是**生成物**，不要手改：
 
 | 生成物 | 由谁生成 |
@@ -124,9 +128,10 @@ Web 层是**零第三方依赖**的：`web/dashboard.py` 用标准库 `Threading
 | `stock_assets.py` | `build_stock_frontend.py --no-pc` ← `stock.html` / `stock.css` / `stock.js` |
 | `review_assets.py` | `build_review_assets.py` ← `review.html` / `review.css` / `review.js` |
 | `theme_assets.py` | `build_theme_assets.py` ← `theme.js` + `stock-dark.css` + `radar-dark.css` |
+| `watchlist_assets.py` | `build_watchlist_assets.py` ← `watchlist.html` / `watchlist.css` / `watchlist.js` |
 | `stock-dark.css` / `radar-dark.css` | `build_dark_theme.py` ← `stock.css` / `index.html` 内联样式 |
 
-改完前端按这个顺序跑（**5 个生成器 + 1 个同步校验**）：
+改完前端按这个顺序跑（**6 个生成器 + 1 个同步校验**）：
 
 ```powershell
 python web/build_dark_theme.py
@@ -134,6 +139,7 @@ python web/build_stock_frontend.py --no-pc
 python web/build_index_html.py
 python web/build_review_assets.py
 python web/build_theme_assets.py
+python web/build_watchlist_assets.py
 python scripts/check_sync.py
 ```
 

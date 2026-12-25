@@ -3,7 +3,7 @@
 > 这份文档只回答一件事：**我改了某个东西，接下来要跑哪些命令、同步到哪、CI 会检查什么。**
 
 本仓库的"源"只有一个：`web/`、`mobile/`、`strategy.py`。
-`android/app/src/main/python/` 下的是**副本**（打进 APK 用），`web/` 里还有 4 份**内嵌产物**和 2 份**深色样式**，全部由脚本生成。
+`android/app/src/main/python/` 下的是**副本**（打进 APK 用），`web/` 里还有 5 份**内嵌产物**和 2 份**深色样式**，全部由脚本生成。
 
 ## 一、改什么 → 跑什么
 
@@ -12,6 +12,7 @@
 | `web/stock.html` / `stock.css` / `stock.js` / `_part_*.css` / `_part_*.js` | `python web/build_dark_theme.py`<br>`python web/build_stock_frontend.py --no-pc`<br>`python web/build_theme_assets.py` | 生成 `stock-dark.css`、`stock_assets.py`、`theme_assets.py` |
 | `web/index.html`（妖股雷达页内联样式） | `python web/build_dark_theme.py`<br>`python web/build_index_html.py` | 生成 `radar-dark.css`、`index_html.py` |
 | `web/review.html` / `review.css` / `review.js` | `python web/build_review_assets.py`<br>`python web/build_theme_assets.py` | 生成 `review_assets.py` |
+| `web/watchlist.html` / `watchlist.css` / `watchlist.js` | `python web/build_watchlist_assets.py` | 生成 `watchlist_assets.py` |
 | `web/theme.js` | `python web/build_theme_assets.py` | |
 | `web/*.py`（服务/数据/分析/复盘引擎） | 无需生成，但要把副本同步过去 | 见第二节 |
 | `mobile/*.py`、`strategy.py` | 无需生成，同步副本 | 见第二节 |
@@ -26,6 +27,7 @@ python web/build_stock_frontend.py --no-pc
 python web/build_index_html.py
 python web/build_review_assets.py
 python web/build_theme_assets.py
+python web/build_watchlist_assets.py
 python scripts/check_sync.py
 ```
 
@@ -34,14 +36,14 @@ python scripts/check_sync.py
 | 位置 | 用途 | 放什么 |
 |---|---|---|
 | `web/` | **唯一源** | 全部文件（含 `_part_*`、`build_*.py`、`dev_server.py`） |
-| `android/app/src/main/python/web/` | 打进 APK | **只放运行时文件**：`__init__.py`、`dashboard.py`、`stock_{data,analysis,market,review}.py`、`stock.{html,css,js}`、`stock-dark.css`、`stock_assets.py`、`review.{html,css,js}`、`review_assets.py`、`index.html`、`index_html.py`、`radar-dark.css`、`theme.js`、`theme_assets.py` |
+| PC 运行目录 | 实际执行 | `install_engine.py` 会同步 `engine/`、`mobile/`、`web/`、`strategy.py` |
 | `android/app/src/main/python/mobile/` | 打进 APK | `mobile/*.py` |
 | `android/app/src/main/python/strategy.py` | 打进 APK | 与根目录 `strategy.py` 相同 |
 | PC 项目的 `yaogu_screener/web/`（不在本仓库） | PC 上 `screener.py` 实际加载 | 与 `web/` 相同 |
 
 **不要**把 `_part_*.js` / `_part_*.css` / `build_*.py` / `dev_server.py` 放进 APK 目录 —— `check_sync.py` 会直接报错。
 
-`scripts/check_sync.py` 输出 `✓ 副本一致性检查通过（web 20 个运行时文件 / mobile / strategy.py）` 才算干净。
+`scripts/check_sync.py` 输出 `✓ 副本一致性检查通过（web 38 个运行时文件 / mobile / strategy.py）` 才算干净。
 
 ## 三、提交前检查清单
 
@@ -54,6 +56,7 @@ python web/build_stock_frontend.py --no-pc
 python web/build_index_html.py
 python web/build_review_assets.py
 python web/build_theme_assets.py
+python web/build_watchlist_assets.py
 git status                                       # 除预期文件外应为空
 ```
 
@@ -63,8 +66,11 @@ git status                                       # 除预期文件外应为空
 
 | 文件 | 覆盖 |
 |---|---|
-| `tests/test_strategy.py` | 代码/板块工具、C1~C5 判定（含「正好 +8.0% 必须排除」的浮点边界）、日内承接/走弱状态机、评分单调性与 100 分封顶、涨停池合并、`to_dict()` 的 inf/nan 兜底 |
-| `tests/test_dashboard.py` | `save_snapshot_html` 的 `</` 转义、`/api/state` 回调从 server 实例取、token 鉴权 |
+| `tests/test_strategy.py` | 三策略规则、统一默认值、触发区间、评分与 JSON 兜底 |
+| `tests/test_hit_ledger.py` / `test_hit_log.py` | 全策略账本、重启恢复、旧日志兼容、按策略统计 |
+| `tests/test_backtest_tools.py` | 低吸/炸板回测口径、日线重建、板块资金先行不可回测边界 |
+| `tests/test_screener_multi_strategy.py` / `test_android_config.py` | PC 多策略调度、S3 自动重建、Android 首次配置迁移 |
+| `tests/test_dashboard.py` / `test_sound_controls.py` | 看板回调、token、固定端口、声音开关与配置持久化 |
 
 跑法：`python -m pytest -q`（首次需 `pip install pytest`）。CI 的 `check.yml` 每次都会跑。
 
@@ -72,7 +78,7 @@ git status                                       # 除预期文件外应为空
 
 | 工作流 | 触发 | 做什么 |
 |---|---|---|
-| `.github/workflows/check.yml` | 每次 push / PR | `compileall` → `pytest` → 重跑 5 个生成器 → `git diff --exit-code`（生成物必须与提交一致）→ `scripts/check_sync.py` |
+| `.github/workflows/check.yml` | 每次 push / PR | `compileall` → `pytest` → 重跑 6 个生成器 → `git diff --exit-code`（生成物必须与提交一致）→ `scripts/check_sync.py` |
 | `.github/workflows/build-apk.yml` | push 且改动 `android/**` 或该 workflow 本身；也可手动 | 构建 debug + release APK，按版本号命名产物 |
 
 两个工作流都绿了才算"可以发版"。
@@ -101,7 +107,7 @@ git status                                       # 除预期文件外应为空
 
 1. 新建 `web/<page>.html|css|js`（可复用 `stock.css` 的令牌与 `theme.js`）；
 2. `web/dashboard.py` 里加路由 + `_load_<page>_html/css/js()`（走 `_read_asset`，为 APK 兜底）；
-3. 三个页面的顶部导航 `<nav class="appnav">` 各加一个 Tab（`≥900px` 会自动落在同一网格列，位置对齐）；
+3. 五个内容页面的侧栏/底部导航各加一个入口，保持桌面端与手机端都能到达；
 4. 若要内嵌进 APK：仿 `build_review_assets.py` 写一个生成脚本，并在 `check.yml` 里加一步；
 5. 更新 `README_WEB.md` 的页面表与接口表。
 

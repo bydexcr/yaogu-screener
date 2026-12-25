@@ -106,6 +106,28 @@ def test_handler_falls_back_to_class_defaults():
     assert handler._token == ""
 
 
+def test_dashboard_strict_port_does_not_slip_to_next_port():
+    """PC 引擎固定端口：被占用时明确失败，不能悄悄漂移到下一个端口。"""
+    import socket
+
+    class FakeEngine:
+        @staticmethod
+        def state_json():
+            return "{}"
+
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    occupied = blocker.getsockname()[1]
+    try:
+        dash = D.Dashboard(FakeEngine().state_json, host="127.0.0.1",
+                           port=occupied, strict_port=True)
+        with pytest.raises(RuntimeError, match=str(occupied)):
+            dash.start()
+    finally:
+        blocker.close()
+
+
 # ---------------------------------------------------------------- 访问令牌策略
 def test_token_empty_is_ok_for_local_hosts():
     for host in ("127.0.0.1", "localhost", "::1", "LOCALHOST"):

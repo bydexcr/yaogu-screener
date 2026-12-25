@@ -6,6 +6,7 @@ strategy.py 的金标用例（纯函数，无 IO，无网络）
 """
 import datetime as dt
 import json
+from pathlib import Path
 
 import pytest
 
@@ -29,7 +30,55 @@ def dates_of(bars):
     return bars[-1].date, bars[-2].date
 
 
-CFG = {"t1_gain_min_pct": 8.0, "t1_volume_lt_t2": True, "high_ndays": 30, "t1_amount_min_yi": 5.0}
+CFG = {"t1_gain_min_pct": 8.0, "t1_volume_lt_t2": True,
+       "require_new_high": True, "only_main_board": False,
+       "high_ndays": 30, "t1_amount_min_yi": 5.0}
+
+
+def test_default_strategy_config_is_the_tuned_runtime_baseline():
+    d = S.DEFAULT_STRATEGY_CONFIG
+    assert d["t1_volume_lt_t2"] is False
+    assert d["require_new_high"] is False
+    assert d["only_main_board"] is True
+    assert d["t1_amount_min_yi"] == 10.0
+    assert d["t_open_pct_range"] == [-10.0, -3.0]
+    assert d["deep_open_pct_range"] == [-15.0, -10.0]
+    assert d["limit_break_t1_min_pct"] == 5.0
+    assert d["limit_break_amount_min_yi"] == 10.0
+    assert d["limit_break_open_pct_range"] == [-5.0, -2.0]
+    root = Path(__file__).resolve().parent.parent
+    for rel in ("engine/config.example.json", "mobile/config_mobile.json"):
+        cfg = json.loads((root / rel).read_text(encoding="utf-8"))
+        assert cfg["strategy"] == d, rel + " 与唯一策略默认值不一致"
+    engine_cfg = json.loads((root / "engine/config.example.json").read_text(encoding="utf-8"))
+    mobile_cfg = json.loads((root / "mobile/config_mobile.json").read_text(encoding="utf-8"))
+    assert engine_cfg["web"]["port"] == 8321
+    assert mobile_cfg["web"]["port"] == 8311
+
+
+def test_strategy_config_merges_overrides_without_mutating_defaults():
+    before = json.loads(json.dumps(S.DEFAULT_STRATEGY_CONFIG))
+    cfg = S.strategy_config({"t1_gain_min_pct": 9.0, "only_main_board": False})
+    assert cfg["t1_gain_min_pct"] == 9.0
+    assert cfg["only_main_board"] is False
+    assert cfg["t1_amount_min_yi"] == 10.0
+    assert S.DEFAULT_STRATEGY_CONFIG == before
+
+
+def test_missing_strategy_keys_use_tuned_defaults_not_legacy_filters():
+    bars = make_bars()
+    bars[20].close = 10.6                 # 不创 30 日新高
+    bars[-2].close = 9.4
+    bars[-1].close = 10.5                 # T-1 约 +11.7%
+    bars[-1].volume = 3_000_000.0         # 放量：旧 C2 会淘汰
+    bars[-1].amount = 1_100_000_000.0     # 11 亿：达到新口径 10 亿
+    d1, d2 = dates_of(bars)
+    cand = S.evaluate_stock(bars, "600000.SH", "浦发银行", d1, d2, {})  # 缺失键用新默认值
+    assert cand is not None
+    assert cand.high30_margin_pct <= 0
+
+    assert S.apply_cond5(cand, 9.5, 10.0, 9.6, -4.0, {}) is True    # -5%
+    assert S.apply_cond5(cand, 9.8, 10.0, 9.9, -1.0, {}) is False   # -2% 超上限
 
 
 def eval_stock(bars, thscode="600000.SH", name="浦发银行", cfg=None, **kw):

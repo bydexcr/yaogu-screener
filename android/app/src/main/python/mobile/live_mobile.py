@@ -28,10 +28,11 @@ sys.path.insert(0, str(ROOT))      # strategy.py / web/
 sys.path.insert(0, str(HERE))      # rest_client / pool_mobile / notify_mobile
 
 from strategy import (STRATEGIES, apply_cond5, apply_trigger, intraday_flags,  # noqa: E402
-                      strategy_meta)
+                      strategy_config, strategy_meta)
 import rest_client as api                        # noqa: E402
 import pool_mobile as pm                         # noqa: E402
 import notify_mobile                             # noqa: E402
+from web import hit_ledger                       # noqa: E402
 
 try:
     from zoneinfo import ZoneInfo
@@ -57,10 +58,10 @@ def now_str() -> str:
 class MobileEngine:
     def __init__(self, cfg: dict, data_dir: Path):
         self.cfg = cfg
-        self.strat = cfg.get("strategy", {})
+        self.strat = strategy_config(cfg.get("strategy"))
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        dr = self.strat.get("deep_open_pct_range") or [-10.0, -7.0]
+        dr = self.strat.get("deep_open_pct_range") or [-15.0, -10.0]
         self.deep_range = [float(dr[0]), float(dr[1])] if dr and len(dr) == 2 else None
         self.calendar: list = []
         self.t_date = self.t1_date = self.t2_date = ""
@@ -150,6 +151,7 @@ class MobileEngine:
                 self.deep_hits = [r for r in saved if r.get("zone") == "deep"]
         except Exception:
             pass
+        self._restore_strategy_hits(self.t_date)
         return True
 
     # ---------------------------------------------------------- 行情
@@ -245,6 +247,41 @@ class MobileEngine:
         row["hit_time"] = now
         row["strategy"] = sid
         self.strategy_hits.setdefault(sid, []).append(row)
+        self._persist_hit(row, sid)
+        if self._notify_on:
+            meta = strategy_meta(sid)
+            notify_mobile.send("hit",
+                               f"★{meta.get('name', sid)}命中 {cand.name}({cand.thscode})",
+                               f"T-1 {cand.t1_pct:+.2f}% 开盘{cand.open_pct:+.2f}% 现价{cand.last_price}")
+
+    def _persist_hit(self, row: dict, sid: str, zone: str = "") -> None:
+        try:
+            out = dict(row)
+            out["strategy"] = sid
+            if sid == "low_open":
+                out["zone"] = zone or out.get("zone") or "main"
+            hit_ledger.append_hit(self.data_dir, out, self.t_date)
+        except Exception as e:  # noqa: BLE001
+            self.errors.append(f"{now_str()} 命中账本写入失败: {e}")
+
+    def _restore_strategy_hits(self, day: str) -> None:
+        if not day:
+            return
+        for rec in hit_ledger.load_day(self.data_dir, day):
+            code = str(rec.get("thscode") or "").strip()
+            if not code:
+                continue
+            sid = rec.get("strategy") or "low_open"
+            if sid == "low_open":
+                zone = rec.get("zone") or "main"
+                target = self.deep_hits if zone == "deep" else self.hits
+                if code not in {r.get("thscode") for r in target if isinstance(r, dict)}:
+                    target.append(rec)
+            else:
+                sets = self._strat_hit_sets.setdefault(sid, set())
+                if code not in sets:
+                    sets.add(code)
+                    self.strategy_hits.setdefault(sid, []).append(rec)
 
     def _apply_zone(self, cand):
         p = cand.open_pct
@@ -271,6 +308,7 @@ class MobileEngine:
             rec = cand.to_dict(); rec["hit_time"] = now
             self.hits.append(rec); res["new_hits"].append(rec)
             self._save_session_hits()
+            self._persist_hit(rec, "low_open", "main")
             if self._notify_on:
                 notify_mobile.send("hit", f"★低开命中 {cand.name}({cand.thscode})",
                                    f"T-1 {cand.t1_pct:+.2f}% 开盘{cand.open_pct:+.2f}% 现价{cand.last_price}")
@@ -280,6 +318,7 @@ class MobileEngine:
             rec = cand.to_dict(); rec["hit_time"] = now
             self.deep_hits.append(rec); res["deep_new"].append(rec)
             self._save_session_hits()
+            self._persist_hit(rec, "low_open", "deep")
             if self._notify_on:
                 notify_mobile.send("deephit", f"💧深水低吸 {cand.name}({cand.thscode})",
                                    f"T-1 {cand.t1_pct:+.2f}% 开盘{cand.open_pct:+.2f}% 现价{cand.last_price}")
@@ -574,8 +613,8 @@ def main() -> int:
             return
         cfg = new_cfg
         engine.cfg = cfg
-        engine.strat = cfg.get("strategy", engine.strat)
-        dr = engine.strat.get("deep_open_pct_range") or [-10.0, -7.0]
+        engine.strat = strategy_config(cfg.get("strategy"))
+        dr = engine.strat.get("deep_open_pct_range") or [-15.0, -10.0]
         engine.deep_range = [float(dr[0]), float(dr[1])] if dr and len(dr) == 2 else None
         interval = max(5, int(cfg.get("interval_seconds", interval)))
         print(f"[设置] 配置已热加载：间隔 {interval}s，主栏 {engine.strat.get('t_open_pct_range')}，"

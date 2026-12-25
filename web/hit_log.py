@@ -5,6 +5,7 @@ hit_log.py —— 历史命中回顾（这套低吸策略最近到底准不准�
 命中日志两端各写一种，读取端都认：
   PC 引擎   output/alerts_{T-1}.csv / alerts_deep_{T-1}.csv   ← 文件名是 T-1，真实日期取 hit_time
   安卓引擎  data_mobile/session_hits_{T}.json                 ← 文件名就是 T
+统一账本  output|data_mobile/strategy_hits_{T}.jsonl          ← S1/S2/S3 全部策略
 
 收益口径与离线 backtest.py **完全一致**（两边数字可以直接对照）：
   买入价 = T 日开盘价（09:25 集合竞价成交的那一笔）
@@ -30,7 +31,7 @@ from typing import Dict, List, Optional, Tuple
 MAX_HITS = 200
 SUSPECT_PCT = 1.0        # 日志开盘涨幅与真实开盘涨幅差超过 1 个百分点 → 标"疑似假命中"
 STOP_PCT = -3.0          # 日内止损线(%)：当日最低触及即离场
-SCHEMA = 3               # 结果结构版本：改字段就 +1，否则会读到旧结构的缓存
+SCHEMA = 4               # 结果结构版本：改字段就 +1，否则会读到旧结构的缓存
 BAR_TIMEOUT_CACHE_TTL = 600          # 结果缓存 10 分钟（命中日志本身是低频数据）
 WORKERS = 5
 
@@ -73,10 +74,14 @@ def _hit_date(hit_time, fallback: str) -> str:
 
 
 def _norm(rec: dict, day: str, zone: str) -> dict:
+    sid = str(rec.get("strategy") or "low_open").strip() or "low_open"
+    if not zone:
+        zone = str(rec.get("zone") or ("main" if sid == "low_open" else "")).strip()
     return {
         "date": _hit_date(rec.get("hit_time"), day),
         "thscode": str(rec.get("thscode") or "").strip(),
         "name": str(rec.get("name") or "").strip(),
+        "strategy": sid,
         "zone": zone,
         "open_pct": _r2(rec.get("open_pct")),
         "buy_logged": _r2(rec.get("open_price")),
@@ -120,6 +125,30 @@ def _from_session_json(path: pathlib.Path) -> List[dict]:
             h = _norm(rec, day, zone)
             if h["thscode"]:
                 out.append(h)
+    return out
+
+
+def _from_ledger_jsonl(path: pathlib.Path) -> List[dict]:
+    """统一多策略账本 strategy_hits_{T}.jsonl。"""
+    stem_date = path.stem.split("_")[-1]
+    out = []
+    try:
+        with open(path, "r", encoding="utf-8-sig") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                h = _norm(rec, stem_date, str(rec.get("zone") or ""))
+                if h["thscode"]:
+                    out.append(h)
+    except Exception:  # noqa: BLE001
+        return out
     return out
 
 
@@ -168,15 +197,21 @@ def load_hits(days: int = 30, dirs: Optional[List[pathlib.Path]] = None) -> Tupl
     hits: Dict[Tuple[str, str, str], dict] = {}
     files: List[dict] = []
     for d in dirs:
-        paths = sorted(list(d.glob("alerts_*.csv")) + list(d.glob("session_hits_*.json")))
+        paths = sorted(list(d.glob("alerts_*.csv")) + list(d.glob("session_hits_*.json"))
+                       + list(d.glob("strategy_hits_*.jsonl")))
         for p in paths:
-            rows = _from_alert_csv(p) if p.suffix == ".csv" else _from_session_json(p)
+            if p.suffix == ".csv":
+                rows = _from_alert_csv(p)
+            elif p.suffix == ".jsonl":
+                rows = _from_ledger_jsonl(p)
+            else:
+                rows = _from_session_json(p)
             kept = [h for h in rows if h["date"] and h["date"] >= cutoff]
             if not kept:
                 continue                       # 空文件或整份都在窗口外，不算命中来源
             files.append({"dir": str(d), "file": p.name, "rows": len(kept)})
             for h in kept:
-                key = (h["date"], h["thscode"], h["zone"])
+                key = (h["date"], h["thscode"], h["zone"], h["strategy"])
                 old = hits.get(key)
                 # 同一笔命中可能被两端都记过：保留信息更全的那条
                 if old is None or (old.get("score") is None and h.get("score") is not None):
@@ -276,6 +311,16 @@ def summarize(hits: List[dict], bars_by_code: Dict[str, List[dict]], horizon: in
             "stats": {k: _stats([r.get(k) for r in sub]) for k in ("r0", "r0_stop", "dd", "r1")},
         })
 
+    for sid, label in (("low_open", "低吸反包"), ("limit_break", "炸板回封"),
+                       ("sector_lead", "板块资金先行")):
+        sub = [r for r in rows if r.get("strategy") == sid]
+        if not sub:
+            continue
+        groups.append({
+            "key": "strategy:" + sid, "label": label, "n": len(sub),
+            "stats": {k: _stats([r.get(k) for r in sub]) for k in ("r0", "r0_stop", "dd", "r1")},
+        })
+
     coverage = {
         "total": len(rows),
         "done": sum(1 for r in rows if r["status"] == "done"),
@@ -341,8 +386,8 @@ def build(days: int = 30, horizon: int = 3, dirs: Optional[List[pathlib.Path]] =
     if not hits:
         return dict(base, rows=[], stats={}, groups=[], coverage={"total": 0, "done": 0,
                     "pending": 0, "missing": 0},
-                    note="还没读到命中日志。PC 版命中会写到 output/alerts_*.csv，"
-                         "安卓版写到 data_mobile/session_hits_*.json；"
+                    note="还没读到命中日志。PC/安卓都会写统一账本 strategy_hits_*.jsonl，"
+                         "同时兼容旧的 output/alerts_*.csv 与 data_mobile/session_hits_*.json；"
                          "跑过几个交易日后这里才有数据。")
 
     fp = _fingerprint(meta, days, horizon)

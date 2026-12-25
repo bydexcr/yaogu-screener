@@ -1,62 +1,169 @@
 # -*- coding: utf-8 -*-
-"""
-backtest.py —— 离线回测（P3）：在历史区间内回放“妖股低吸”信号并统计结果。
+"""离线回测：使用 strategy.DEFAULT_STRATEGY_CONFIG 的统一参数口径。
 
-规则口径与实时引擎一致：
-  C1~C4 在 T-1 全市场扫描（缩量 / 30日新高 / 成交额≥5亿 / 剔除ST北交所）
-  C5 命中 = T 日开盘涨跌幅 ∈ [低开区间]（默认 -8%~-5%）
-统计：T 日内（开盘→收盘）、T+1..T+N 收盘相对开盘收益、胜率/均值/中位、承接(收在开盘上方) vs 走弱 分组。
+支持：
+  low_open    低吸反包：全市场 T-1 C1~C4 + T 日低开区间
+  limit_break 炸板回封：日线重建 T-1 炸板 + T 日开盘不破 T-1 最低价
 
-用法：
-  python -X utf8 backtest.py --from 2026-07-20 --to 2026-09-03 [--horizon 3]
-  python -X utf8 backtest.py                     # 默认最近窗口（自动留出 horizon 个交易日观察）
-⚠️ 小样本结果仅作研究参考，勿过度外推；信号数量少时谨慎看待统计。
+sector_lead 依赖历史龙虎榜/板块资金快照，无法用本地日线正式回测，只做前向评估。
+日线无法判断 +3% 止盈与 -3% 止损谁先发生；本脚本只计算明确可验证的
+r0_close / dd_low / r0_stop（最低触 -3% 按 -3% 计）与 T+1..T+N 收盘收益。
 """
 from __future__ import annotations
 
 import argparse
 import csv
-import datetime as dt
 import json
 import statistics
 import sys
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Dict, List, Optional
-
-try:
-    from zoneinfo import ZoneInfo
-    TZ = ZoneInfo("Asia/Shanghai")
-except Exception:
-    TZ = None
 
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 
-from strategy import DailyBar, evaluate_stock  # noqa: E402
+from strategy import (DailyBar, apply_cond5, apply_trigger, board_key,  # noqa: E402
+                      evaluate_limit_break, evaluate_stock, strategy_config)
 from datasource.hithink_source import HithinkSource  # noqa: E402
 
-STRAT_CFG_DEFAULT = {"high_ndays": 30, "t1_gain_min_pct": 8.0, "t1_amount_min_yi": 5.0,
-                     "t1_volume_lt_t2": True, "t_open_pct_range": [-8.0, -5.0]}
+STOP_PCT = -3.0
+
+
+def limit_up_price(prev_close: float, thscode: str) -> float:
+    """按板块限幅计算涨停价，四舍五入到分。"""
+    b = board_key(thscode)
+    ratio = Decimal("0.20") if b in ("gem", "star") else Decimal("0.10")
+    price = Decimal(str(prev_close)) * (Decimal("1") + ratio)
+    return float(price.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def daily_limit_break_info(bars: List[DailyBar], thscode: str,
+                           t1_date: str) -> Optional[dict]:
+    """用日线近似重建 T-1 炸板：最高触及涨停价且收盘未封住。"""
+    idx = next((i for i, b in enumerate(bars) if b.date == t1_date), None)
+    if idx is None or idx <= 0:
+        return None
+    prev = bars[idx - 1]
+    cur = bars[idx]
+    if prev.close <= 0:
+        return None
+    limit = limit_up_price(prev.close, thscode)
+    if cur.high + 1e-9 < limit or cur.close >= limit - 1e-9:
+        return None
+    return {
+        "open_times": None,
+        "first_time": "",
+        "break_time": "",
+        "turnover_ratio_pct": None,
+        "reason": "日线重建炸板",
+        "reconstructed": True,
+    }
+
+
+def evaluate_signal(strategy: str, bars: List[DailyBar], code: str, name: str,
+                    t1_date: str, t2_date: str, t_date: str, cfg: dict,
+                    exclude_st: bool = True, exclude_bj: bool = True):
+    """返回 (candidate, T日bar, open_pct) 或 None；与实时引擎复用同一策略函数。"""
+    i1 = next((i for i, b in enumerate(bars) if b.date == t1_date), None)
+    it = next((i for i, b in enumerate(bars) if b.date == t_date), None)
+    if i1 is None or it is None:
+        return None
+    upto = bars[:i1 + 1]
+    if strategy == "low_open":
+        cand = evaluate_stock(upto, code, name, t1_date, t2_date, cfg,
+                              exclude_st=exclude_st, exclude_bj=exclude_bj)
+    elif strategy == "limit_break":
+        info = daily_limit_break_info(upto, code, t1_date)
+        if info is None:
+            return None
+        cand = evaluate_limit_break(upto, code, name, t1_date, t2_date, cfg,
+                                    break_info=info, exclude_st=exclude_st,
+                                    exclude_bj=exclude_bj)
+    else:
+        raise ValueError("unsupported backtest strategy: %s" % strategy)
+    if cand is None:
+        return None
+    bt = bars[it]
+    if bt.open <= 0 or cand.t1_close <= 0:
+        return None
+    last_pct = (bt.close / cand.t1_close - 1.0) * 100.0
+    if strategy == "low_open":
+        apply_cond5(cand, bt.open, cand.t1_close, bt.close, last_pct, cfg)
+    else:
+        apply_trigger(cand, bt.open, cand.t1_close, bt.close, last_pct,
+                      cfg, "limit_break")
+    if not cand.hit:
+        return None
+    return cand, bt, cand.open_pct
+
+
+def _stats(rows: List[dict], key: str) -> Optional[dict]:
+    vals = [r[key] for r in rows if r.get(key) is not None]
+    if not vals:
+        return None
+    pos = sum(1 for v in vals if v > 0)
+    return {"n": len(vals), "mean": round(statistics.mean(vals), 2),
+            "median": round(statistics.median(vals), 2),
+            "win": round(pos / len(vals) * 100, 1),
+            "worst": round(min(vals), 2), "best": round(max(vals), 2)}
+
+
+def _forward_row(cand, bt: DailyBar, open_pct: float,
+                 fwd: List[DailyBar], horizon: int) -> dict:
+    buy = bt.open
+    r0 = (bt.close / buy - 1.0) * 100.0 if buy > 0 else None
+    dd = (bt.low / buy - 1.0) * 100.0 if buy > 0 else None
+    r0_stop = STOP_PCT if dd is not None and dd <= STOP_PCT else r0
+    rets = [((f.close / buy - 1.0) * 100.0 if buy > 0 else None) for f in fwd]
+    row = {
+        "T": bt.date, "thscode": cand.thscode, "name": cand.name,
+        "strategy": cand.strategy, "t1_pct": round(cand.t1_pct, 2),
+        "amount_yi": round(cand.t1_amount_yi, 2),
+        "open_pct": round(open_pct, 2) if open_pct is not None else None,
+        "r0_close": round(r0, 2) if r0 is not None else None,
+        "r0_stop": round(r0_stop, 2) if r0_stop is not None else None,
+        "dd_low": round(dd, 2) if dd is not None else None,
+        "承接": bool(bt.close >= buy),
+    }
+    for k in range(1, horizon + 1):
+        row["r%d" % k] = round(rets[k - 1], 2) if len(rets) >= k and rets[k - 1] is not None else None
+    return row
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="妖股低吸策略离线回测")
+    ap = argparse.ArgumentParser(description="多策略离线回测（统一实时策略口径）")
     ap.add_argument("--db", default=str(BASE / "data" / "market.duckdb"))
+    ap.add_argument("--strategy", choices=("low_open", "limit_break", "sector_lead"),
+                    default="low_open")
     ap.add_argument("--from", dest="frm", default=None, help="起始 T 日(含)")
-    ap.add_argument("--to", dest="to", default=None, help="结束 T 日(含)，需在其后留出观察期")
-    ap.add_argument("--horizon", type=int, default=3, help="入场后统计 N 个交易日的收益(默认3)")
-    ap.add_argument("--lo", type=float, default=-8.0, help="低开区间下限%(默认-8)")
-    ap.add_argument("--hi", type=float, default=-5.0, help="低开区间上限%(默认-5)")
+    ap.add_argument("--to", dest="to", default=None, help="结束 T 日(含)")
+    ap.add_argument("--horizon", type=int, default=3, help="观察 T+1..T+N")
+    ap.add_argument("--lo", type=float, default=None, help="覆盖策略触发区间下限%%")
+    ap.add_argument("--hi", type=float, default=None, help="覆盖策略触发区间上限%%")
     args = ap.parse_args()
-    cfg = dict(STRAT_CFG_DEFAULT)
-    cfg["t_open_pct_range"] = [args.lo, args.hi]
+
+    if args.strategy == "sector_lead":
+        print("板块资金先行没有历史龙虎榜/板块资金快照，不能用本地日线正式回测；"
+              "请继续积累 sector_flow_*.json 后做前向评估。")
+        return 2
+
+    cfg = strategy_config()
+    if args.strategy == "low_open":
+        lo0, hi0 = cfg["t_open_pct_range"]
+        cfg["t_open_pct_range"] = [lo0 if args.lo is None else args.lo,
+                                   hi0 if args.hi is None else args.hi]
+    else:
+        lo0, hi0 = cfg["limit_break_open_pct_range"]
+        cfg["limit_break_open_pct_range"] = [lo0 if args.lo is None else args.lo,
+                                             hi0 if args.hi is None else args.hi]
 
     hs = HithinkSource(db_path=args.db, cache_dir=str(BASE / "output"))
     cal = hs.local_distinct_dates()
     if len(cal) < 40:
-        print("本地交易日数据不足"); return 1
+        print("本地交易日数据不足")
+        return 1
 
-    # 默认范围：以可观察 horizon 的最后一个 T 日往前 40 个交易日
     last_t_idx = len(cal) - 1 - args.horizon
     to = args.to or cal[last_t_idx]
     if args.frm:
@@ -65,78 +172,50 @@ def main() -> int:
         idx_to = cal.index(to)
         frm = cal[max(0, idx_to - 39)]
     if to not in cal or frm not in cal:
-        print(f"日期不在本地交易日历内 from={frm} to={to}"); return 1
+        print(f"日期不在本地交易日历内 from={frm} to={to}")
+        return 1
 
     i_to = cal.index(to)
-    # 导出窗口：lookback 到 to+horizon
     look = cal[max(0, cal.index(frm) - 35)]
     end_d = cal[min(len(cal) - 1, i_to + args.horizon)]
-    print(f"[回测] 窗口 {look} ~ {end_d}，T 日区间 {frm} ~ {to}，horizon={args.horizon}", flush=True)
-    print("[回测] 拉取本地全市场日线…", flush=True)
+    print(f"[回测:{args.strategy}] 窗口 {look} ~ {end_d}，T 日区间 {frm} ~ {to}，horizon={args.horizon}")
     bars_map = hs.local_bar_rows(look, end_d)
-
     try:
         syms = hs.fetch_symbols(exchanges=["SH", "SZ"])
         names = {k: v.name for k, v in syms.items()}
     except Exception:
         names = {}
 
-    # 组织每只股票
-    by_code: Dict[str, List[DailyBar]] = {}
-    for code, rows in bars_map.items():
-        by_code[code] = [DailyBar(date=r.date, open=r.open, high=r.high, low=r.low,
-                                  close=r.close, volume=r.volume, amount=r.amount) for r in rows]
+    by_code: Dict[str, List[DailyBar]] = {
+        code: [DailyBar(date=r.date, open=r.open, high=r.high, low=r.low,
+                        close=r.close, volume=r.volume, amount=r.amount) for r in rows]
+        for code, rows in bars_map.items()
+    }
 
     rows_hit: List[dict] = []
-    t_idx_start = cal.index(frm)
-    t_idx_end = i_to
+    t_idx_start, t_idx_end = cal.index(frm), i_to
     total_days = t_idx_end - t_idx_start + 1
 
     for gt in range(t_idx_start, t_idx_end + 1):
-        t_date = cal[gt]
-        t1 = cal[gt - 1]
-        t2 = cal[gt - 2]
+        t_date, t1, t2 = cal[gt], cal[gt - 1], cal[gt - 2]
         day_hits = 0
         for code, bars in by_code.items():
-            if code not in names:
+            name = names.get(code)
+            if not name:
                 continue
-            # 仅取 ≤ T-1 的序列评估 C1~C4（与实时一致）
-            upto = [b for b in bars if b.date <= t1]
-            if len(upto) <= 32:
+            got = evaluate_signal(args.strategy, bars, code, name, t1, t2,
+                                  t_date, cfg)
+            if got is None:
                 continue
-            cand = evaluate_stock(upto[-33:], code, names[code], t1, t2, cfg,
-                                  exclude_st=True, exclude_bj=True)
-            if not cand:
-                continue
-            # T 日开盘涨跌幅（C5）与当日走势
-            bt = next((b for b in bars if b.date == t_date), None)
-            if not bt or cand.t1_close <= 0:
-                continue
-            open_pct = (bt.open / cand.t1_close - 1.0) * 100.0
-            lo, hi = cfg["t_open_pct_range"]
-            if not (lo <= open_pct <= hi):
-                continue
-            day_hits += 1
-            r0 = (bt.close / bt.open - 1.0) * 100.0 if bt.open > 0 else None      # 开盘→收盘
-            dd = (bt.low / bt.open - 1.0) * 100.0 if bt.open > 0 else None        # 开盘后最大回撤
-            # 后续 horizon 个自身交易日
+            cand, bt, open_pct = got
             fwd = [b for b in bars if b.date > t_date][:args.horizon]
-            rr = [(f.close / bt.open - 1.0) * 100.0 if bt.open > 0 else None for f in fwd]
-            rows_hit.append({
-                "T": t_date, "thscode": code, "name": names[code],
-                "t1_pct": round(cand.t1_pct, 2), "limitup": cand.t1_limitup,
-                "vol_ratio": round(cand.volume_ratio, 3), "amount_yi": round(cand.t1_amount_yi, 2),
-                "open_pct": round(open_pct, 2),
-                "r0_close": round(r0, 2) if r0 is not None else None,
-                "dd_low": round(dd, 2) if dd is not None else None,
-                "承接": bool(bt.close >= bt.open),
-                **{f"r{i + 1}": (round(rr[i], 2) if i < len(rr) and rr[i] is not None else None)
-                   for i in range(args.horizon)},
-            })
-        print(f"  T={t_date} 命中 {day_hits} 只", flush=True)
+            rows_hit.append(_forward_row(cand, bt, open_pct, fwd, args.horizon))
+            day_hits += 1
+        print(f"  T={t_date} 命中 {day_hits} 只")
 
-    # 汇总
-    out_csv = BASE / "output" / f"backtest_hits_{frm}_{to}_h{args.horizon}.csv"
+    out_dir = BASE / "output"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_csv = out_dir / f"backtest_hits_{args.strategy}_{frm}_{to}_h{args.horizon}.csv"
     if rows_hit:
         with open(out_csv, "w", newline="", encoding="utf-8-sig") as fh:
             w = csv.DictWriter(fh, fieldnames=list(rows_hit[0].keys()))
@@ -144,48 +223,32 @@ def main() -> int:
             w.writerows(rows_hit)
 
     n = len(rows_hit)
-    def _stats(key):
-        vals = [r[key] for r in rows_hit if r.get(key) is not None]
-        if not vals:
-            return None
-        pos = sum(1 for v in vals if v > 0)
-        return {"n": len(vals), "mean": round(statistics.mean(vals), 2),
-                "median": round(statistics.median(vals), 2),
-                "win": round(pos / len(vals) * 100, 1), "worst": round(min(vals), 2),
-                "best": round(max(vals), 2)}
-
-    lines = [f"\n{'=' * 72}", f"妖股低吸回测汇总  T ∈ [{frm}, {to}]  命中 {n} 只/日",
-             f"{'=' * 72}"]
+    lines = [f"{'=' * 78}",
+             f"{args.strategy} 离线回测  T ∈ [{frm}, {to}]  命中 {n} 次",
+             f"{'=' * 78}"]
     if not n:
-        lines.append("该区间无 C5 命中（低开 5%~8% 的候选极少），无法统计。")
+        lines.append("该区间无命中，无法统计。")
     else:
-        days_n = total_days
-        lines.append(f"覆盖 {days_n} 个交易日，命中 {n} 次（日均 {n / days_n:.2f}）")
-        for label, key in [("T日 开盘→收盘 r0", "r0_close"),
-                           *[(f"入场后 T+{k} 收盘 r{k}", f"r{k}") for k in range(1, args.horizon + 1)]]:
-            s = _stats(key)
+        lines.append(f"覆盖 {total_days} 个交易日，日均 {n / total_days:.2f} 次")
+        for label, key in (("T日开盘→收盘 r0", "r0_close"),
+                           ("T日 -3% 止损口径", "r0_stop"),
+                           ("T日最大回撤", "dd_low"),
+                           *[(f"T+{k} 收盘", f"r{k}") for k in range(1, args.horizon + 1)]):
+            s = _stats(rows_hit, key)
             if s:
-                lines.append(f"{label:<20} n={s['n']:>3} mean={s['mean']:>7}% "
-                             f"median={s['median']:>7}% win={s['win']}% worst={s['worst']}% best={s['best']}%")
-        sdd = _stats("dd_low")
-        if sdd:
-            lines.append(f"{'入场后最大回撤 dd':<20} n={sdd['n']:>3} mean={sdd['mean']:>7}% worst={sdd['worst']}%")
-        # 承接 vs 走弱分组（T 日收盘>开盘 视为承接）
-        for grp, flag in [("收盘承接(close>=open)", True), ("收盘走弱(close<open)", False)]:
-            sub = [r for r in rows_hit if r["承接"] == flag]
-            if sub:
-                vals = [r.get("r1") for r in sub if r.get("r1") is not None]
-                if vals:
-                    lines.append(f"{grp}: n={len(sub)} T+1均值="
-                                 f"{round(statistics.mean(vals), 2)}% 胜率="
-                                 f"{round(sum(1 for v in vals if v > 0) / len(vals) * 100, 1)}%")
+                lines.append(f"{label:<18} n={s['n']:>3} mean={s['mean']:>7}% "
+                             f"median={s['median']:>7}% win={s['win']}%")
+        if args.strategy == "limit_break":
+            lines.append("口径提示：日线无法还原 +3% 止盈/-3% 止损先后；r0_stop 仅表示最低触及 -3% 时按 -3% 离场。")
     lines.append(f"明细已写 {out_csv}")
     print("\n".join(lines))
 
-    summary = {"from": frm, "to": to, "horizon": args.horizon, "hits": n,
-               "days": total_days,
-               "r_stats": {f"r{k}": _stats(f"r{k}") for k in range(0, args.horizon + 1)}}
-    (BASE / "output" / f"backtest_summary_{frm}_{to}_h{args.horizon}.json").write_text(
+    summary = {"strategy": args.strategy, "from": frm, "to": to,
+               "horizon": args.horizon, "hits": n, "days": total_days,
+               "r_stats": {k: _stats(rows_hit, k) for k in
+                           (["r0_close", "r0_stop", "dd_low"]
+                            + [f"r{k}" for k in range(1, args.horizon + 1)])}}
+    (out_dir / f"backtest_summary_{args.strategy}_{frm}_{to}_h{args.horizon}.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0
 

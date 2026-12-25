@@ -8,7 +8,7 @@ screener.py —— 妖股低吸选股工具（主程序 v1.1）
   - --as-of 支持用本地历史K线回放任意交易日
 
 用法：
-  python -X utf8 screener.py                   # 循环运行（默认30s，看板 http://127.0.0.1:8311）
+  python -X utf8 screener.py                   # 循环运行（默认30s，看板 http://127.0.0.1:8321）
   python -X utf8 screener.py --once            # 只扫一轮（今日/最近交易日）
   python -X utf8 screener.py --once --as-of 2026-09-08   # 回放 09-08（C5 用当日真实开盘）
   python -X utf8 screener.py --refresh-pool     # 强制重算候选池(忽略缓存)
@@ -37,12 +37,13 @@ sys.path.insert(0, str(BASE))
 
 from strategy import (Candidate, CycleResult, DailyBar, apply_cond5,  # noqa: E402
                       apply_trigger, evaluate_limit_break, evaluate_sector_lead,
-                      STRATEGIES, strategy_meta,
+                      STRATEGIES, strategy_config, strategy_meta,
                       enrich_with_limit_pool, evaluate_stock, intraday_flags)
 from datasource.base import SourceError  # noqa: E402
 from datasource.hithink_source import HithinkSource  # noqa: E402
 from datasource import fallback_sources  # noqa: E402
 from notifier import Notifier  # noqa: E402
+from web import hit_ledger  # noqa: E402
 
 try:  # v1.4 板块资金矩阵（可选模块，缺失时主流程不受影响）
     from sector_flow import SectorFlowEngine, render_recheck_md  # noqa: E402
@@ -102,9 +103,13 @@ def phase_of(engine: "ScreenerEngine", now: dt.datetime, interval: int):
 
 
 class ScreenerEngine:
-    def __init__(self, cfg: dict, db_path: Optional[str] = None, cache_dir: str = "output"):
+    def __init__(self, cfg: dict, db_path: Optional[str] = None, cache_dir: str = "output",
+                 config_path: Optional[str] = None):
         self.cfg = cfg
-        self.strat = cfg.get("strategy", {})
+        self.strat = strategy_config(cfg.get("strategy"))
+        self.config_path = Path(config_path).resolve() if config_path else None
+        self.sound_enabled = bool(cfg.get("sound", True))
+        self.sound_cli_disabled = False
         self.cache_dir = BASE / cache_dir
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         cfg_db = cfg.get("db_path", "data/market.duckdb")
@@ -128,7 +133,7 @@ class ScreenerEngine:
         self.hit_code_set = set()
         self.deep_hits: List[dict] = []      # 深水低吸(7~10%)命中时间线
         self.deep_code_set = set()
-        dr = self.strat.get("deep_open_pct_range") or [-10.0, -7.0]
+        dr = self.strat.get("deep_open_pct_range") or [-15.0, -10.0]
         self.deep_range = [float(dr[0]), float(dr[1])] if dr and len(dr) == 2 else None
         self.watch: Dict[str, dict] = {}       # code -> {'confirm','broken'}
         self.events: List[dict] = []           # 承接/走弱事件（含离线回放）
@@ -141,6 +146,7 @@ class ScreenerEngine:
         self.notify = Notifier(cfg.get("notify"))
         self.state: dict = {}
         self._lock = threading.Lock()
+        self._pool_lock = threading.RLock()
         # ---- v1.4 板块资金矩阵（后台线程刷新，不阻塞主轮询） ----
         self.sf_cfg = dict(cfg.get("sector_flow") or {})
         self.sector = None
@@ -226,12 +232,47 @@ class ScreenerEngine:
     def _pool_cache_path(self) -> Path:
         return self.cache_dir / f"pool_{self.t1_date}.json"
 
+    def _pool_bar_window(self):
+        """返回构建策略池所需的本地日线窗口；数据未覆盖 T-1 时返回 None。"""
+        ndays = int(self.strat.get("high_ndays", 30))
+        dates = [d for d in self.hs.local_distinct_dates(until=self.t1_date)]
+        if not dates or dates[-1] < self.t1_date:
+            return None
+        start = dates[max(0, len(dates) - (ndays + 15))]  # 45个交易日窗口，容忍停牌
+        return start, self.t1_date
+
+    def _load_market_bars(self, reuse_csv: bool = False):
+        """读取全市场窗口日线。后台刷新 S3 时优先复用同日 CSV，避免重复查 DuckDB。"""
+        window = self._pool_bar_window()
+        if not window:
+            return None
+        start, end = window
+        csv_file = self.cache_dir / f"bars_{start}_{end}.csv"
+        if reuse_csv and csv_file.exists():
+            return self.hs._parse_bars_csv(csv_file)
+        return self.hs.local_bar_rows(start, end)
+
+    def _write_pool_cache(self) -> None:
+        """原子写入多策略候选池缓存，避免后台刷新时留下半截 JSON。"""
+        cache = self._pool_cache_path()
+        tmp = cache.with_name(cache.name + ".tmp")
+        tmp.write_text(json.dumps(
+            {"t1_date": self.t1_date,
+             "candidates": [c.to_dict() for c in self.pool],
+             "pools": {k: [c.to_dict() for c in v] for k, v in self.pools.items()}},
+            ensure_ascii=False), encoding="utf-8")
+        tmp.replace(cache)
+
     def compute_pool(self, force: bool = False) -> bool:
         """构建 C1~C4 候选池。有当日缓存则直接复用（除非 force）。返回是否有池。"""
-        if self.pool and self.pool_key == self.t1_date:
-            if not force:
-                return True
+        if force:
+            # 强制重算期间先撤销“已就绪”标记，阻止后台 S3 刷新把半成品写回缓存。
+            with self._pool_lock:
+                self.pool_key = ""
             self.pool = []
+            self.pools = {}
+        elif self.pool and self.pool_key == self.t1_date:
+            return True
         cache = self._pool_cache_path()
         if not force and cache.exists():
             try:
@@ -241,25 +282,28 @@ class ScreenerEngine:
                     self.pools = {k: [Candidate(**e) for e in v]
                                   for k, v in (data.get("pools") or {}).items()}
                     self.pools.setdefault("low_open", self.pool)
-                    self.pool_key = self.t1_date
                     self._reset_day_state()
                     print(f"[缓存] 候选池 {len(self.pool)} 只（三策略共 {sum(len(v) for v in self.pools.values())} 只）"
                           f"来自 {cache.name}", flush=True)
                     self.refresh_pool_tags()
+                    with self._pool_lock:
+                        self.pool_key = self.t1_date
+                    # 后台资金线程若已先完成，立即用最新 S3 状态覆盖缓存中的旧结果。
+                    if self._sector_flow_ready():
+                        self._rebuild_sector_lead_pool()
                     return True
                 if data.get("t1_date") == self.t1_date:
                     print("[缓存] 旧格式缓存（无多策略池），重新扫描", flush=True)
             except Exception as e:
                 print(f"[警告] 候选池缓存读取失败({e})，重新扫描", flush=True)
         # 全市场扫描窗口
-        ndays = int(self.strat.get("high_ndays", 30))
-        dates = [d for d in self.hs.local_distinct_dates(until=self.t1_date)]
-        if not dates or dates[-1] < self.t1_date:
+        window = self._pool_bar_window()
+        if window is None:
             print(f"[数据] 本地库尚无 T-1({self.t1_date}) 日线，请先 data sync", flush=True)
             return False
-        start = dates[max(0, len(dates) - (ndays + 15))]  # 45个交易日窗口，容忍停牌，与回测口径一致
-        print(f"[扫描] 拉取本地日线 {start} ~ {self.t1_date} …", flush=True)
-        bars_map = self.hs.local_bar_rows(start, self.t1_date)
+        start, end = window
+        print(f"[扫描] 拉取本地日线 {start} ~ {end} …", flush=True)
+        bars_map = self.hs.local_bar_rows(start, end)
         self.pool = []
         missing_name = 0
         for thscode, rows in bars_map.items():
@@ -278,16 +322,13 @@ class ScreenerEngine:
                 self.pool.append(cand)
         if missing_name:
             print(f"[提示] {missing_name} 只不在沪深名称表内，已跳过(含北交所)", flush=True)
-        self.pool_key = self.t1_date
         self._reset_day_state()
         self.refresh_pool_tags()
         self.pools = {"low_open": self.pool}
         self._build_extra_pools(bars_map)
-        cache.write_text(json.dumps(
-            {"t1_date": self.t1_date,
-             "candidates": [c.to_dict() for c in self.pool],
-             "pools": {k: [c.to_dict() for c in v] for k, v in self.pools.items()}},
-            ensure_ascii=False), encoding="utf-8")
+        with self._pool_lock:
+            self.pool_key = self.t1_date
+            self._write_pool_cache()
         self._write_pool_csv()
         print(f"[结果] C1~C4 候选 {len(self.pool)} 只 (T-1={self.t1_date})", flush=True)
         for c in self.pool[:20]:
@@ -307,13 +348,15 @@ class ScreenerEngine:
         任一策略的数据源不可用时，池留空并把原因记在 self.pool_notes 里，
         页面据此显示「该策略数据暂不可用」，而不是显示 0 只当作"没机会"。
         """
+        self._build_limit_break_pool(bars_map)
+        self._build_sector_lead_pool(bars_map)
+
+    def _build_limit_break_pool(self, bars_map) -> None:
         notes = getattr(self, "pool_notes", None)
         if notes is None:
             notes = self.pool_notes = {}
         excl_st = bool(self.cfg.get("exclude_st", True))
         excl_bj = bool(self.cfg.get("exclude_bj", True))
-
-        # ---- S2 炸板回封 ----
         pool = []
         try:
             bk = self.hs.limit_break_pool_map(self.t1_date)
@@ -336,13 +379,26 @@ class ScreenerEngine:
             notes.pop("limit_break", None)
             print(f"[策略] 炸板回封：炸板池 {len(bk)} 只 → 候选 {len(pool)} 只", flush=True)
 
-        # ---- S3 板块资金先行 ----
-        pool3 = []
+    def _sector_flow_ready(self) -> bool:
         sf = getattr(self, "_sf_state", None) or {}
+        return isinstance(sf.get("resonance"), dict)
+
+    def _build_sector_lead_pool(self, bars_map) -> None:
+        """用当前资金先行象限重建 S3 候选池；未就绪时保留原因而不冒充空结果。"""
+        notes = getattr(self, "pool_notes", None)
+        if notes is None:
+            notes = self.pool_notes = {}
+        excl_st = bool(self.cfg.get("exclude_st", True))
+        excl_bj = bool(self.cfg.get("exclude_bj", True))
+        sf = getattr(self, "_sf_state", None) or {}
+        if not isinstance(sf.get("resonance"), dict):
+            notes["sector_lead"] = "板块资金矩阵尚未就绪（等后台扫描完成）"
+            self.pools.setdefault("sector_lead", [])
+            return
+
+        pool3 = []
         res = (sf.get("resonance") or {}).get("q2") or []      # q2 = 资金先行
         pen = sf.get("penetration") or {}
-        if not res:
-            notes["sector_lead"] = "板块资金矩阵尚未就绪（等后台扫描完成）"
         # 「资金先行」板块的个股映射：优先用 penetration（字段更全），
         # 但 penetration 只覆盖 Top N 板块，可能与 q2 零交集 —— 那就退回 q2 自带的个股名反查代码。
         rev_name = {}
@@ -378,10 +434,43 @@ class ScreenerEngine:
                     pool3.append(cand)
         pool3.sort(key=lambda c: c.t1_pct, reverse=True)
         self.pools["sector_lead"] = pool3
-        if res:
-            notes.pop("sector_lead", None)
-            print(f"[策略] 板块资金先行：资金先行板块 {len(res)} 个 / 映射个股 {seeded} 只"
-                  f"（未识别名字 {unresolved}）→ 候选 {len(pool3)} 只", flush=True)
+        notes.pop("sector_lead", None)
+        print(f"[策略] 板块资金先行：资金先行板块 {len(res)} 个 / 映射个股 {seeded} 只"
+              f"（未识别名字 {unresolved}）→ 候选 {len(pool3)} 只", flush=True)
+
+    def _rebuild_sector_lead_pool(self) -> bool:
+        """资金线程就绪/刷新后重建 S3 池并原子回写缓存。"""
+        if not self._sector_flow_ready():
+            return False
+        with self._pool_lock:
+            if self.pool_key != self.t1_date or not self.t1_date:
+                return False
+        try:
+            bars_map = self._load_market_bars(reuse_csv=True)
+        except Exception as e:  # noqa: BLE001 - 后台刷新失败不能拖垮主循环
+            self.pool_notes["sector_lead"] = f"板块候选池刷新失败：{type(e).__name__}: {e}"
+            return False
+        if not bars_map:
+            self.pool_notes["sector_lead"] = "本地日线尚未覆盖 T-1，板块候选池等待重试"
+            return False
+        with self._pool_lock:
+            if self.pool_key != self.t1_date:
+                return False
+            self._build_sector_lead_pool(bars_map)
+            self._write_pool_cache()
+        if getattr(self, "state", None):
+            with self._lock:
+                self.state["strategies"] = self._strategy_state()
+                self.state["sector_flow"] = self.sector_state_min()
+        return True
+
+    def _apply_sector_flow_state(self, st: dict) -> bool:
+        """写入后台扫描结果，并触发 S3 策略池重建与看板状态同步。"""
+        with self._lock:
+            self._sf_state = st
+            if self.state:
+                self.state["sector_flow"] = self.sector_state_min()
+        return self._rebuild_sector_lead_pool()
 
     def refresh_pool_tags(self) -> None:
         """合并 T-1 涨停池标签(连板/封板/题材/封单)并评分排序；接口失败则静默降级。"""
@@ -447,10 +536,8 @@ class ScreenerEngine:
                 anchor = self.sector_anchor()
                 st = self.sector.run(anchor=anchor)
                 self.sector.save(st, quiet=True)
-                with self._lock:
-                    self._sf_state = st
-                    if self.state:      # 立即回写看板状态，避免等待下一轮主循环（非交易日可达 120s）
-                        self.state["sector_flow"] = self.sector_state_min()
+                # 将扫描结果同步到看板，并重建依赖资金象限的 S3 候选池。
+                self._apply_sector_flow_state(st)
                 # 非交易日主循环不跑 one_cycle，这里主动落一次快照，保证 latest.html 含板块数据
                 try:
                     from web.dashboard import save_snapshot_html
@@ -636,8 +723,32 @@ class ScreenerEngine:
         rec["hit_time"] = now
         rec["strategy"] = sid
         self.strategy_hits.setdefault(sid, []).append(rec)
-        if beep_on_hit:
+        self._persist_hit(rec, sid)
+        self._notify_strategy_hit(cand, sid)
+        if self._beep_allowed(beep_on_hit):
             beep(True)
+
+    def _persist_hit(self, rec: dict, strategy: str, zone: str = "") -> None:
+        try:
+            row = dict(rec)
+            row["strategy"] = strategy
+            if strategy == "low_open":
+                row["zone"] = zone or row.get("zone") or "main"
+            hit_ledger.append_hit(self.cache_dir, row, self.t_date)
+        except Exception as e:  # noqa: BLE001 - 账本写失败不能阻断实时信号
+            self.errors.append(f"{now_str()} 命中账本写入失败: {e}")
+
+    def _notify_strategy_hit(self, cand: Candidate, sid: str) -> None:
+        notifier = getattr(self, "notify", None)
+        if notifier is None or not notifier.enabled:
+            return
+        meta = strategy_meta(sid)
+        op = f"{cand.open_pct:+.2f}%" if cand.open_pct is not None else "-"
+        lp = f"{cand.last_pct:+.2f}%" if cand.last_pct is not None else "-"
+        title = f"★{meta.get('name', sid)}命中 {cand.name}({cand.thscode}) 开盘{op}"
+        text = (f"T-1 {cand.t1_pct:+.2f}% 成交额{cand.t1_amount_yi}亿\n"
+                f"开盘价 {cand.open_price}，现价 {cand.last_price}（{lp}）")
+        notifier.send("hit", title, text, code=cand.thscode)
 
     def _apply_zone(self, cand: Candidate) -> None:
         """命中区间归属：main=主栏低开5~8%；deep=深水低吸7~10%。"""
@@ -673,7 +784,8 @@ class ScreenerEngine:
             rec = cand.to_dict(); rec["hit_time"] = now
             self.hits.append(rec); res.new_hits.append(rec)
             self._append_alert_csv(rec, suffix="")
-            if beep_on_hit:
+            self._persist_hit(rec, "low_open", "main")
+            if self._beep_allowed(beep_on_hit):
                 beep(True)
             self._notify("hit", cand)
         else:
@@ -683,7 +795,8 @@ class ScreenerEngine:
             rec = cand.to_dict(); rec["hit_time"] = now
             self.deep_hits.append(rec); res.deep_new.append(rec)
             self._append_alert_csv(rec, suffix="_deep")
-            if beep_on_hit:
+            self._persist_hit(rec, "low_open", "deep")
+            if self._beep_allowed(beep_on_hit):
                 beep(True)
             self._notify("hit", cand)
         cand.hit_since = now
@@ -693,13 +806,13 @@ class ScreenerEngine:
         self.cycle_no += 1
         res = CycleResult(ts=now_str(), t_date=self.t_date, t1_date=self.t1_date,
                           t2_date=self.t2_date, pool_size=len(self.pool))
-        if not self.pool:
+        pools = self.pools if self.pools else {"low_open": self.pool}
+        if not any(lst for lst in pools.values()):
             res.errors = list(self.errors[-3:])
             self._update_state(res)
             return res
         rows, label, missing = self._collect_quotes()
         self.source_label = label
-        pools = self.pools if self.pools else {"low_open": self.pool}
         for sid, lst in pools.items():
             for cand in lst or []:
                 q = rows.get(cand.thscode)
@@ -731,6 +844,29 @@ class ScreenerEngine:
         self._update_state(res)
         return res
 
+    def _beep_allowed(self, beep_on_hit: bool = True) -> bool:
+        return bool(beep_on_hit and getattr(self, "sound_enabled", True)
+                    and not getattr(self, "sound_cli_disabled", False))
+
+    def set_sound_enabled(self, enabled: bool) -> bool:
+        """运行时切换提示音，并原子写回 config.json 的 sound 字段。"""
+        allowed = bool(enabled) and not bool(getattr(self, "sound_cli_disabled", False))
+        with self._lock:
+            self.sound_enabled = allowed
+            self.cfg["sound"] = allowed
+            if getattr(self, "state", None):
+                self.state["sound"] = allowed
+        cfg_path = getattr(self, "config_path", None)
+        if cfg_path is not None:
+            try:
+                tmp = cfg_path.with_name(cfg_path.name + ".tmp")
+                tmp.write_text(json.dumps(self.cfg, ensure_ascii=False, indent=2) + "\n",
+                               encoding="utf-8", newline="\n")
+                tmp.replace(cfg_path)
+            except Exception as e:  # noqa: BLE001 - 写盘失败不应阻断运行时开关
+                self.errors.append(f"{now_str()} 声音设置保存失败: {e}")
+        return allowed
+
     def _append_alert_csv(self, rec: dict, suffix: str = "") -> None:
         if not self.cfg.get("log_file", True):
             return
@@ -749,6 +885,8 @@ class ScreenerEngine:
     def _reset_day_state(self) -> None:
         """换日/重算候选时重置日内状态机与事件游标。"""
         self.watch = {}
+        self.hits = []
+        self.deep_hits = []
         self.hit_code_set.clear()
         self.deep_code_set.clear()
         self.strategy_hits = {}
@@ -758,6 +896,32 @@ class ScreenerEngine:
             c.sig_since = None
             c.zone = ""
         self._last_event_count = len(self.events)
+        self._restore_strategy_hits()
+
+    def _restore_strategy_hits(self) -> None:
+        """从统一账本恢复当日命中，避免进程重启后重复提醒或丢掉 S2/S3 记录。"""
+        day = self.t_date or self.t1_date
+        if not day:
+            return
+        for rec in hit_ledger.load_day(self.cache_dir, day):
+            code = str(rec.get("thscode") or "").strip()
+            if not code:
+                continue
+            sid = rec.get("strategy") or "low_open"
+            if sid == "low_open":
+                zone = rec.get("zone") or "main"
+                if zone == "deep":
+                    if code not in self.deep_code_set:
+                        self.deep_code_set.add(code)
+                        self.deep_hits.append(rec)
+                elif code not in self.hit_code_set:
+                    self.hit_code_set.add(code)
+                    self.hits.append(rec)
+            else:
+                sets = self._strat_hit_sets.setdefault(sid, set())
+                if code not in sets:
+                    sets.add(code)
+                    self.strategy_hits.setdefault(sid, []).append(rec)
 
     def _push_event(self, etype: str, cand: Candidate) -> None:
         rec = {"ts": now_str(), "type": etype, "thscode": cand.thscode, "name": cand.name,
@@ -781,11 +945,13 @@ class ScreenerEngine:
         elif etype == "confirm":
             print(f"{GREEN}✅ 承接确认 {cand.name}({cand.thscode}) 现价{cand.last_price} 收复开盘价 {cand.open_price}{RESET}",
                   flush=True)
-            beep(True)
+            if self._beep_allowed(True):
+                beep(True)
         elif etype == "broken":
             print(f"{YELLOW}⚠ 走弱预警 {cand.name}({cand.thscode}) 现价{cand.last_price}"
                   f"({cand.last_pct:+.2f}% 较开盘再跌){RESET}", flush=True)
-            beep(False)
+            if self._beep_allowed(True):
+                beep(False)
 
     def _track_sig(self, cand: Candidate) -> None:
         """P2 日内状态机：命中股在盘中按报价演变 承接确认/走弱预警。"""
@@ -835,6 +1001,8 @@ class ScreenerEngine:
             "offline": self.offline,
             "t_date": self.t_date, "t1_date": self.t1_date, "t2_date": self.t2_date,
             "pool_size": res.pool_size, "interval": self.cfg.get("interval_seconds", 30),
+            "sound": bool(getattr(self, "sound_enabled", True)
+                          and not getattr(self, "sound_cli_disabled", False)),
             "strategies": self._strategy_state(),
             # 口径说明：电脑端是本地全市场日线扫描，手机端只用 T-1 涨停池∪炸板池做种子，
             # 两边候选数量天然不同，页面要把来源标出来（见 mobile/live_mobile.py 同名键）
@@ -941,9 +1109,8 @@ def write_snapshot(engine: ScreenerEngine) -> None:
 # ---------------------------------------------------------------- 主循环
 # ---------------------------------------------------------------- 单实例保护
 # DuckDB 是单写锁：两个 screener 同时跑必然互相锁死（表现为
-# "Cannot open file ... 另一个程序正在使用此文件"）。看板端口占用检测不够——
-# Dashboard 会自动换端口(8311→8312…)，于是第二个实例照样起来了。
-# 这里用「独占字节锁」保证同一时间只有一个引擎在用这个运行目录。
+# "Cannot open file ... 另一个程序正在使用此文件"）。看板默认严格绑定固定端口，
+# 这里再用「独占字节锁」保证同一时间只有一个引擎在用这个运行目录。
 _INSTANCE_LOCK = None      # 必须保持引用，否则文件句柄被回收、锁就释放了
 
 
@@ -1017,18 +1184,21 @@ def main() -> int:
                                      BASE / "output" / f"engine{args.port or ''}.pid"):
             return 3
 
-    engine = ScreenerEngine(cfg, db_path=args.db)
+    engine = ScreenerEngine(cfg, db_path=args.db, config_path=args.config)
+    engine.sound_cli_disabled = bool(args.no_sound)
+    if args.no_sound:
+        engine.sound_enabled = False
     web = None
     if cfg.get("web", {}).get("enabled", True) and not args.no_web and not args.as_of:
         from web.dashboard import start_dashboard
         web = start_dashboard(engine, host=cfg["web"].get("host", "127.0.0.1"),
-                              port=args.port or cfg["web"].get("port", 8311),
-                              token=cfg["web"].get("token", ""))
+                              port=args.port or cfg["web"].get("port", 8321),
+                              token=cfg["web"].get("token", ""), strict_port=True)
         if not web:
             # 端口被占：几乎一定是已经有一个引擎在跑（或用别的程序占着端口）。
             # 这时继续启动只会两个进程同时打开 DuckDB → 互相锁死、报
             # "Cannot open file ... 另一个程序正在使用此文件"。宁可立刻退出。
-            print(f"{RED}[退出] 看板端口被占用（{args.port or cfg['web'].get('port', 8311)}），"
+            print(f"{RED}[退出] 看板端口被占用（{args.port or cfg['web'].get('port', 8321)}），"
                   f"疑似已有引擎在运行。请先关闭旧实例；若只想无看板跑回测，加 --no-web。{RESET}",
                   flush=True)
             return 3

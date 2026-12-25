@@ -2,8 +2,10 @@
 (function () {
   'use strict';
   var KEY = 'yaogu.theme';
+  var SOUND_KEY = 'yaogu.sound';
   var DARK = 'dark';
   var LIGHT = 'light';
+  var soundEnabled = true;
 
 
   function links() {
@@ -62,6 +64,46 @@
 
   window.__theme = { set: set, get: stored, isDark: function () { return stored() === DARK; } };
   window.__openSheet = function (open) { openSheet(open); };   // 供侧栏「设置」调用
+
+  // ---------------- 声音提醒 ----------------
+  // 浏览器本地偏好 + PC 引擎 runtime/config 双通道；关闭后网页 beep 与服务端 winsound 都不响。
+  function soundStored() {
+    try { return localStorage.getItem(SOUND_KEY) !== '0'; } catch (e) { return true; }
+  }
+
+  function soundUi(on) {
+    var seg = document.getElementById('soundSeg');
+    if (!seg) return;
+    Array.prototype.forEach.call(seg.querySelectorAll('button[data-sound]'), function (b) {
+      b.classList.toggle('on', (b.getAttribute('data-sound') === '1') === on);
+    });
+  }
+
+  function soundApply(on, save) {
+    soundEnabled = !!on;
+    if (save) {
+      try { localStorage.setItem(SOUND_KEY, soundEnabled ? '1' : '0'); } catch (e) { /* 忽略 */ }
+    }
+    soundUi(soundEnabled);
+  }
+
+  function soundSync(on) {
+    soundApply(on, true);
+    var url = '/api/sound?on=' + (soundEnabled ? '1' : '0');
+    fetch(url, { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d && d.ok && typeof d.sound === 'boolean' && d.sound !== soundEnabled) {
+          soundApply(d.sound, true);             // 例如引擎带 --no-sound，以服务端为准
+        }
+      })
+      .catch(function () { /* 联调模式或离线时保留浏览器偏好 */ });
+  }
+
+  window.__sound = {
+    get: function () { return soundEnabled; },
+    set: function (on) { soundSync(!!on); }
+  };
 
   // ---------------- 设置面板 ----------------
   // 焦点陷阱：设置面板与雷达页的候选详情弹窗共用（Tab 在弹窗内循环，不跑到背后的页面）
@@ -159,6 +201,25 @@
     });
   }
 
+  function initSound() {
+    soundApply(soundStored(), false);
+    var seg = document.getElementById('soundSeg');
+    if (seg) {
+      Array.prototype.forEach.call(seg.querySelectorAll('button[data-sound]'), function (b) {
+        b.addEventListener('click', function () {
+          soundSync(b.getAttribute('data-sound') === '1');
+        });
+      });
+    }
+    // 页面刷新后优先采用引擎当前状态（配置文件中的 sound / --no-sound）
+    fetch('/api/sound', { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        if (d && d.ok && typeof d.sound === 'boolean') soundApply(d.sound, true);
+      })
+      .catch(function () { /* 联调服务无引擎时继续用本地偏好 */ });
+  }
+
   // ?sheet=1（截图/排障用）必须在脚本求值时就记下来：
   // 个股分析页的 showMarket() 会 history.replaceState 清掉 query，
   // 等到 DOMContentLoaded 再读 location.search 就已经是空的了。
@@ -183,6 +244,7 @@
   function init() {
     apply(fromQuery() || stored());
     initSheet();
+    initSound();
     initSyncInfo();
     initNativeBridge();
     if (wantSheet) openSheet(true);
@@ -190,6 +252,7 @@
 
   // 尽早切一次，避免深色用户看到浅色闪屏
   apply(fromQuery() || stored());
+  soundApply(soundStored(), false);
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);
   } else {

@@ -1,6 +1,7 @@
 # ---- 本地行情库/运行产物：不要提交到 GitHub（否则仓库巨大且含隐私） ----
 data/
 output/
+runtime/
 *.duckdb
 *.duckdb.wal
 *.duckdb.tmp

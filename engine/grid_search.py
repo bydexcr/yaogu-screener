@@ -23,11 +23,10 @@ from typing import Dict, List
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 
-from strategy import DailyBar, evaluate_stock  # noqa: E402
+from strategy import DailyBar, evaluate_stock, strategy_config  # noqa: E402
 from datasource.hithink_source import HithinkSource  # noqa: E402
 
-STRAT_CFG = {"high_ndays": 30, "t1_gain_min_pct": 8.0, "t1_amount_min_yi": 5.0,
-             "t1_volume_lt_t2": True}
+STRAT_CFG = strategy_config()
 
 
 def build_grid(widths: List[int], lo_min: float = -10.0, hi_max: float = -3.0) -> List[tuple]:

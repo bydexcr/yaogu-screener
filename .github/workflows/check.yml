@@ -26,7 +26,7 @@ jobs:
 
       - name: Python 语法检查
         run: |
-          python -m compileall -q web mobile strategy.py
+          python -m compileall -q web mobile engine scripts strategy.py
           echo "compileall OK"
 
       - name: 单元测试（strategy / dashboard）
@@ -41,12 +41,13 @@ jobs:
           python web/build_index_html.py
           python web/build_review_assets.py
           python web/build_theme_assets.py
+          python web/build_watchlist_assets.py
 
       - name: 生成物必须与提交内容一致
         run: |
           if ! git diff --quiet; then
             echo "::error::前端生成物已过期。请本地依次执行："
-            echo "::error::python web/build_dark_theme.py && python web/build_stock_frontend.py --no-pc && python web/build_index_html.py && python web/build_review_assets.py && python web/build_theme_assets.py"
+            echo "::error::python web/build_dark_theme.py && python web/build_stock_frontend.py --no-pc && python web/build_index_html.py && python web/build_review_assets.py && python web/build_theme_assets.py && python web/build_watchlist_assets.py"
             git --no-pager diff --stat
             exit 1
           fi

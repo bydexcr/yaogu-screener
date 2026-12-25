@@ -405,13 +405,16 @@
   function hitRow(r) {
     const status = r.status === 'done' ? '已验证' : (r.status === 'pending' ? '待验证' : '无日线');
     const zone = r.zone === 'deep' ? '深水' : '主栏';
+    const strat = ({ low_open: '低吸反包', limit_break: '炸板回封',
+                     sector_lead: '板块资金先行' })[r.strategy] || r.strategy || '低吸反包';
+    const tag = r.strategy && r.strategy !== 'low_open' ? strat : strat + '·' + zone;
     // 日志里的开盘涨幅来自 09:25 快照，可能还停在前一日；与真实开盘价差得多就标出来
     const warn = r.suspect
       ? ` title="日志记的开盘涨幅 ${fpct(r.open_pct)}，当日真实开盘 ${fpct(r.gap_real)}；收益按真实开盘价计算"`
       : '';
     const mark = r.suspect ? '<b class="sus">⚠</b>' : '';
     return `<span>${esc(String(r.date || '').slice(5))}</span>
-      <span class="nm" data-code="${esc(r.thscode)}"${warn}>${mark}${esc(r.name || r.thscode)}<small>${esc(zone)}</small><button class="wstar" type="button" data-watch="${esc(r.thscode)}" title="加自选">★</button></span>
+      <span class="nm" data-code="${esc(r.thscode)}"${warn}>${mark}${esc(r.name || r.thscode)}<small>${esc(tag)}</small><button class="wstar" type="button" data-watch="${esc(r.thscode)}" title="加自选">★</button></span>
       <span>${fpct(r.open_pct, 1)}</span>
       <span>${n2(r.buy)}</span>
       <span class="${cls(r.r0)}">${fpct(r.r0)}</span>
