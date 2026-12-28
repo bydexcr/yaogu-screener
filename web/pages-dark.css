@@ -572,15 +572,19 @@ body.rd footer {
 /* ---------------- 移动端：策略横向卡片，保留连续候选列表 ---------------- */
 @media (max-width: 899px) {
   .strat-cards {
-    display: flex; flex-direction: row; width: 100%; max-width: 100%;
-    overflow-x: auto; gap: 9px; padding-bottom: 5px; scrollbar-width: none;
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%; max-width: 100%; overflow: visible; gap: 8px; padding-bottom: 0;
   }
-  .strat-cards::-webkit-scrollbar { display: none; }
-  .strat-card { flex: 0 0 218px; width: 218px; min-height: 102px; padding: 11px 12px; border-radius: 12px; }
+  .strat-card { width: 100%; min-width: 0; min-height: 98px; padding: 10px 10px 9px; border-radius: 11px; }
+  .sc-name { font-size: 13px; }
+  .sc-hits { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 9px; }
   .sc-logic, .sc-line { display: none; }
   .strat-card .sc-m:nth-child(n+3) { display: none; }
   .sc-metrics { gap: 8px; }
   .strat-rules { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 359px) {
+  .strat-cards { grid-template-columns: 1fr; }
 }
 
 /* ===== review.css ===== */
