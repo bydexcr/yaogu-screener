@@ -42,10 +42,12 @@ def test_default_strategy_config_is_the_tuned_runtime_baseline():
     assert d["only_main_board"] is True
     assert d["t1_amount_min_yi"] == 10.0
     assert d["t_open_pct_range"] == [-10.0, -3.0]
-    assert d["deep_open_pct_range"] == [-15.0, -10.0]
+    assert d["main_open_pct_range"] == [-7.0, -3.0]
+    assert d["deep_open_pct_range"] == [-10.0, -7.0]
     assert d["limit_break_t1_min_pct"] == 5.0
     assert d["limit_break_amount_min_yi"] == 10.0
     assert d["limit_break_open_pct_range"] == [-5.0, -2.0]
+    assert d["limit_break_require_reclaim_open"] is True
     root = Path(__file__).resolve().parent.parent
     for rel in ("engine/config.example.json", "mobile/config_mobile.json"):
         cfg = json.loads((root / rel).read_text(encoding="utf-8"))
@@ -56,6 +58,34 @@ def test_default_strategy_config_is_the_tuned_runtime_baseline():
     assert mobile_cfg["web"]["port"] == 8311
 
 
+def test_market_filter_flags_ebb_tide_and_passes_missing_data():
+    assert S.market_filter_state({})["risk_off"] is False
+    assert S.market_filter_state({"break_ratio_pct": 46.0, "limit_up": 25, "limit_down": 5})["risk_off"] is True
+    assert S.market_filter_state({"break_ratio_pct": 30.0, "limit_up": 12, "limit_down": 22})["risk_off"] is True
+    ok = S.market_filter_state({"break_ratio_pct": 30.0, "limit_up": 35, "limit_down": 8})
+    assert ok["risk_off"] is False and ok["label"] == "正常"
+
+
+def test_execution_state_separates_signal_from_confirmation():
+    lb = S.Candidate(
+        thscode="600000.SH", name="测试", board="main", t1_date="2026-12-24",
+        t2_date="2026-12-23", t1_pct=6.0, t1_limitup=False, t1_close=10.0,
+        t1_volume=1.0, t2_volume=1.0, t1_amount_yi=12.0, volume_ratio=1.0,
+        high_ndays=30, high30_margin_pct=0.0, strategy="limit_break",
+        hit=True, open_price=9.7, last_price=9.6,
+    )
+    assert S.execution_state(lb, 9.6, {}) == "pending"
+    assert S.execution_state(lb, 9.8, {}) == "confirmed"
+    low = S.Candidate(
+        thscode="000001.SZ", name="测试", board="main", t1_date="2026-12-24",
+        t2_date="2026-12-23", t1_pct=10.0, t1_limitup=True, t1_close=10.0,
+        t1_volume=1.0, t2_volume=1.0, t1_amount_yi=12.0, volume_ratio=1.0,
+        high_ndays=30, high30_margin_pct=0.0, strategy="low_open",
+        hit=True, open_price=9.5, last_price=9.55,
+    )
+    assert S.execution_state(low, 9.55, {}) == "confirmed"
+
+
 def test_strategy_config_merges_overrides_without_mutating_defaults():
     before = json.loads(json.dumps(S.DEFAULT_STRATEGY_CONFIG))
     cfg = S.strategy_config({"t1_gain_min_pct": 9.0, "only_main_board": False})
@@ -63,6 +93,16 @@ def test_strategy_config_merges_overrides_without_mutating_defaults():
     assert cfg["only_main_board"] is False
     assert cfg["t1_amount_min_yi"] == 10.0
     assert S.DEFAULT_STRATEGY_CONFIG == before
+
+
+def test_strategy_config_migrates_legacy_main_board_deep_range():
+    cfg = S.strategy_config({
+        "t_open_pct_range": [-10.0, -3.0],
+        "deep_open_pct_range": [-15.0, -10.0],
+        "only_main_board": True,
+    })
+    assert cfg["main_open_pct_range"] == [-7.0, -3.0]
+    assert cfg["deep_open_pct_range"] == [-10.0, -7.0]
 
 
 def test_missing_strategy_keys_use_tuned_defaults_not_legacy_filters():
@@ -438,10 +478,33 @@ def test_sector_lead_trigger_range():
     assert S.apply_trigger(cand, 9.78, 10.4, 9.8, -5.8, _cfg_lead(), "sector_lead") is False
 
 
+def test_trend_pullback_accepts_rising_trend_shrunk_pullback():
+    bars = []
+    base = dt.date(2025, 1, 1)
+    for i in range(70):
+        close = 10.0 + i * 0.05
+        bars.append(DailyBar((base + dt.timedelta(days=i)).isoformat(),
+                             close, close + 0.1, close - 0.1, close,
+                             1_000_000.0, 2e8))
+    t1 = bars[-1]
+    t1.close = 13.2
+    t1.low = 13.0
+    t1.high = 13.35
+    t1.volume = 700_000.0
+    t1.amount = 6e8
+    d1, d2 = dates_of(bars)
+    cand = S.evaluate_trend_pullback(bars, "600000.SH", "浦发银行", d1, d2, {})
+    assert cand is not None
+    assert cand.strategy == "trend_pullback"
+    assert cand.extra["vol_ratio5"] <= 0.8
+    assert S.apply_trigger(cand, 13.0, cand.t1_close, 13.1, -0.76, {}, "trend_pullback") is True
+    assert S.apply_trigger(cand, 12.8, cand.t1_close, 12.9, -2.27, {}, "trend_pullback") is False
+
+
 # ---------------------------------------------------------------- 注册表
 def test_strategies_registry_ids_and_order():
     ids = [s["id"] for s in S.STRATEGIES]
-    assert ids == ["low_open", "limit_break", "sector_lead"]
+    assert ids == ["low_open", "limit_break", "trend_pullback", "sector_lead"]
     for s in S.STRATEGIES:
         for k in ("name", "logic", "cond", "trigger", "exit", "data"):
             assert s.get(k), "%s 缺字段 %s" % (s["id"], k)
@@ -452,6 +515,7 @@ def test_strategies_declare_validation_status():
     by = {s["id"]: s for s in S.STRATEGIES}
     assert by["low_open"]["validated"] is True
     assert by["limit_break"]["validated"] is True
+    assert by["trend_pullback"]["validated"] is False
     assert by["sector_lead"]["validated"] is False
     for sid, s in by.items():
         assert s.get("evidence"), "%s 缺 evidence" % sid

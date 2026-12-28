@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="notify_mode_labels">
+        <item>全部提醒（命中 / 承接 / 走弱）</item>
+        <item>重要提醒（命中 / 承接 / 风险）</item>
+        <item>仅持仓风险</item>
+        <item>完全静音</item>
+    </string-array>
+    <string-array name="sound_mode_labels">
+        <item>轻声提示</item>
+        <item>标准提示</item>
+        <item>警示提示</item>
+    </string-array>
+</resources>

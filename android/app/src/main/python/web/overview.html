@@ -4,13 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light" id="metaColorScheme">
-<meta name="theme-color" content="#f7f5f1" id="metaThemeColor">
+<meta name="theme-color" content="#eef1ef" id="metaThemeColor">
 <title>大A小散 · 市场全景</title>
 <link rel="stylesheet" href="/stock.css">
 <link rel="stylesheet" href="/stock-dark.css" data-theme-dark media="not all">
 <link rel="stylesheet" href="/nav.css">
 <link rel="stylesheet" href="/overview.css">
 <link rel="stylesheet" href="/pages-dark.css" data-theme-dark media="not all">
+<link rel="stylesheet" href="/hybrid.css">
 </head>
 <body class="ov">
 
@@ -153,9 +154,11 @@
         <div class="lbl">声音提醒</div>
         <div class="hint">选股新命中时播放提示音</div>
       </div>
-      <div class="seg" id="soundSeg">
-        <button type="button" data-sound="1">开启</button>
-        <button type="button" data-sound="0">关闭</button>
+      <div class="seg sound-seg" id="soundSeg">
+        <button type="button" data-sound-mode="off">关闭</button>
+        <button type="button" data-sound-mode="soft">轻声</button>
+        <button type="button" data-sound-mode="standard">标准</button>
+        <button type="button" data-sound-mode="alert">警示</button>
       </div>
     </div>
     <div class="settings-row">

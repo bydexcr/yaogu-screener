@@ -414,6 +414,42 @@
                 android:textSize="13sp"
                 android:thumbTint="@color/accent_2"
                 android:trackTint="#334A6E" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="提示音风格"
+                android:textColor="@color/text_dim"
+                android:textSize="11sp" />
+
+            <Spinner
+                android:id="@+id/sp_sound_mode"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_field"
+                android:entries="@array/sound_mode_labels"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="手机提醒模式"
+                android:textColor="@color/text_dim"
+                android:textSize="11sp" />
+
+            <Spinner
+                android:id="@+id/sp_notify_mode"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_field"
+                android:entries="@array/notify_mode_labels"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp" />
         </LinearLayout>
 
 

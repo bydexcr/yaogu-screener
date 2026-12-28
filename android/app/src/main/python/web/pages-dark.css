@@ -425,21 +425,19 @@ body.ov {
 
 /* ===== radar.css ===== */
 /* ============================================================
-   radar.css —— 妖股雷达页：与「市场全景」「个股分析」同一套卡片体系
-   只作用于 body.rd；令牌沿用 index.html 内联的 :root（--bg/--card/--line/--fg…）
+   radar.css —— 选股页：第一套行情工作台布局 + 全站统一视觉令牌
    ============================================================ */
 
 body.rd {
-  padding-top: 32px;
-  padding-right: 32px;
-  padding-bottom: 56px;
+  padding-top: 24px;
+  padding-right: 24px;
+  padding-bottom: 48px;
   background: var(--bg);
 }
 @media (max-width: 899px) {
-  body.rd { padding-top: 14px; padding-right: 12px; padding-bottom: 40px; padding-left: 12px; }
+  body.rd { padding-top: 12px; padding-right: 12px; padding-bottom: 40px; padding-left: 12px; }
 }
 
-/* 页内所有区块统一内容列（原顶部 .bar 已移除，导航在左侧栏） */
 body.rd .rd-head,
 body.rd .panel-top,
 body.rd .chips,
@@ -451,141 +449,138 @@ body.rd footer {
   margin-right: auto;
 }
 
-/* ---------------- 标题行 ---------------- */
 .rd-head { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 6px; flex-wrap: wrap; }
-.rd-head h1 { font-size: 30px; font-weight: 700; letter-spacing: -.02em; line-height: 1.1; }
+.rd-head h1 { font-size: 30px; font-weight: 800; letter-spacing: -.02em; line-height: 1.1; }
 .rd-sub {
   display: flex; align-items: center; gap: 8px; margin-top: 8px;
   font-size: 12.5px; color: var(--muted); flex-wrap: wrap;
 }
 .rd-head .bar-meta { margin-left: auto; margin-top: 0; align-self: flex-end; }
 
-/* ---------------- 运行状态 / 筛选条件 ---------------- */
-body.rd .panel-top { padding: 0 0 12px; }
+body.rd .panel-top { padding: 8px 0 12px; }
 body.rd .chips { padding: 0 0 14px; }
 
-/* ---------------- 卡片：从「分区带」改成白卡 ---------------- */
 body.rd .card {
   background: var(--card);
-  border: 0;
-  border-top: 0;
-  border-radius: 22px;
-  padding: 20px 22px;
-  margin-bottom: 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 19px 20px;
+  margin-bottom: 14px;
   min-width: 0;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .05), 0 12px 28px -18px rgba(0, 0, 0, .20);
+  box-shadow: var(--shadow);
 }
 body.rd .card > h2 { font-size: 15px; font-weight: 700; letter-spacing: -.01em; margin: 0 0 4px; }
 body.rd .cols { gap: 16px; }
 body.rd main { padding: 0; }
 
-/* 表头只留小灰字、不要底色（index.html 内联的 th 带 --card-3 米色带，
-   在白卡里会变成一条和卡片背景不一致的色块） */
 body.rd th {
-  background: transparent;
+  background: var(--panel-2);
   position: static;
-  border-bottom: 1px solid var(--line-soft);
+  border-bottom: 1px solid var(--line);
 }
-
-/* ---------------- 表格列距：让候选池 13 列整表放得下 ----------------
-   内联样式里 td/th 都是 8px 内边距，13 列共 208px，最后「状态」列会被挤出可视区；
-   收到 4px 后可省 ~104px，配合题材列限宽即可整表显示。 */
 body.rd table td,
-body.rd table th { padding: 8px 4px; }
-body.rd td.rr { max-width: 128px; }
-/* 首列贴卡片左边、末列贴右边，视觉上仍留一点气口 */
+body.rd table th { padding: 8px 5px; }
+body.rd td.rr { max-width: 132px; }
 body.rd table td:first-child,
-body.rd table th:first-child { padding-left: 2px; }
+body.rd table th:first-child { padding-left: 3px; }
 body.rd table td:last-child,
-body.rd table th:last-child { padding-right: 2px; }
+body.rd table th:last-child { padding-right: 3px; }
 
-/* ---------------- 底部板块资金矩阵 / 页脚 ---------------- */
 body.rd .sf { padding: 0; }
-body.rd .sf > .card { margin-bottom: 16px; }
+body.rd .sf > .card { margin-bottom: 14px; }
 body.rd footer {
   padding: 4px 2px 0;
   border-top: 0;
   font-size: 11px;
   color: var(--muted);
 }
-
 @media (max-width: 899px) {
-  .rd-head h1 { font-size: 24px; }
+  .rd-head h1 { font-size: 25px; }
   .rd-head .bar-meta { margin-left: 0; }
-  body.rd .card { padding: 16px; border-radius: 18px; }
+  body.rd .card { padding: 15px; border-radius: 12px; }
 }
 
-/* 顶部系统提示条：快照过期/降级等运营信息，不再塞进「深水低吸」区块里 */
 .rd-err {
-  margin: 0 0 10px; padding: 7px 12px; border-radius: 10px;
-  font-size: 11.5px; line-height: 1.6; color: #a45b00;
-  background: rgba(255, 176, 32, .08); border: 1px solid rgba(255, 176, 32, .25);
+  margin: 0 0 10px; padding: 8px 12px; border-radius: 8px;
+  font-size: 11.5px; line-height: 1.6; color: var(--warn);
+  background: rgba(242, 181, 68, .08); border: 1px solid rgba(242, 181, 68, .25);
 }
 
-/* ============================================================================
-   选股页：策略长条卡 + 策略弹窗
-   ========================================================================== */
-.strat-cards { display: flex; flex-direction: column; gap: 12px; margin-bottom: 14px; }
-.strat-card {
-  display: flex; align-items: stretch; gap: 16px; padding: 14px 18px;
-  background: var(--card); border: 1px solid var(--line); border-radius: 18px;
-  cursor: pointer; transition: border-color .15s ease, transform .15s ease, box-shadow .15s ease;
-  border-left: 4px solid var(--line);
+/* ---------------- 三策略卡片 ---------------- */
+.strat-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; align-items: stretch; }
+@media (min-width: 900px) and (max-width: 1240px) {
+  .strat-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-.strat-card:hover { border-color: var(--dim); box-shadow: 0 6px 20px rgba(0,0,0,.06); }
+.strat-card {
+  display: flex; flex-direction: column; gap: 10px; padding: 14px 15px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 13px;
+  cursor: pointer; transition: border-color .15s ease, transform .15s ease, box-shadow .15s ease;
+  box-shadow: 0 4px 14px rgba(18, 35, 46, .04);
+}
+.strat-card:hover { border-color: var(--accent); transform: translateY(-1px); box-shadow: 0 7px 20px rgba(18, 35, 46, .09); }
 .strat-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.strat-card.hit { border-left-color: var(--hit); }
-.strat-card.warn { border-left-color: var(--warn); }
-.strat-card.accent { border-left-color: var(--accent); }
+.strat-card.hit { border-top: 3px solid var(--hit); }
+.strat-card.warn { border-top: 3px solid var(--warn); }
+.strat-card.accent { border-top: 3px solid var(--accent); }
 
 .sc-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-.sc-top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-.sc-name { font-size: 16px; font-weight: 700; letter-spacing: -.2px; }
-.sc-logic { font-size: 12px; color: var(--dim); }
-.sc-off {
-  font-size: 11px; padding: 1px 8px; border-radius: 999px;
-  color: var(--warn); background: rgba(255, 176, 32, .1); border: 1px solid rgba(255, 176, 32, .3);
+.sc-top { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.sc-name { font-size: 15px; font-weight: 800; letter-spacing: -.1px; }
+.sc-logic { font-size: 11px; color: var(--dim); line-height: 1.5; }
+.sc-off, .sc-wip {
+  font-size: 10px; padding: 2px 7px; border-radius: 99px;
+  color: var(--warn); background: rgba(242, 181, 68, .1); border: 1px solid rgba(242, 181, 68, .3);
 }
-.sc-line { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 11.5px; }
+.sc-line { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; font-size: 10.5px; line-height: 1.45; }
 .sc-k { color: var(--muted); }
-.sc-v { color: var(--dim); font-family: var(--mono); }
-.sc-hits { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11.5px; }
+.sc-v { color: var(--dim); }
+.sc-hits { display: flex; gap: 8px; flex-wrap: wrap; font-size: 10.5px; }
 .sc-hit { color: var(--dim); }
-.sc-hit b { color: var(--fg); font-weight: 600; }
+.sc-hit b { color: var(--fg); font-weight: 700; }
 .sc-hit.dim { color: var(--muted); }
 
-.sc-side { display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; gap: 8px; }
-.sc-metrics { display: flex; gap: 12px; }
-.sc-m { display: inline-flex; align-items: baseline; gap: 4px; font-size: 11.5px; color: var(--muted); }
-.sc-m b { font-family: var(--mono); font-size: 15px; color: var(--fg); }
-.sc-open {
-  font-size: 12px; color: var(--accent); white-space: nowrap;
-}
+.sc-side { display: flex; flex-direction: row; align-items: flex-end; justify-content: space-between; gap: 8px; margin-top: auto; }
+.sc-metrics { display: flex; gap: 10px; flex-wrap: wrap; }
+.sc-m { display: inline-flex; align-items: baseline; gap: 3px; font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+.sc-m b { font-family: var(--mono); font-size: 14px; color: var(--fg); }
+.sc-open { font-size: 11px; color: var(--accent); white-space: nowrap; font-weight: 700; }
 .strat-card:hover .sc-open { text-decoration: underline; }
 
+/* ---------------- 策略弹窗 ---------------- */
 .modal-wide { max-width: min(1180px, 94vw); width: 94vw; }
+.modal-mask.center .modal-wide { width: 100%; max-width: min(1180px, 100%); }
 .strat-body { max-height: min(72vh, 760px); overflow: auto; padding: 2px 2px 8px; }
 .strat-rules {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 22px;
   padding: 10px 12px; margin-bottom: 10px;
-  background: var(--panel-2, rgba(0,0,0,.03)); border-radius: 12px;
+  background: var(--panel-2); border: 1px solid var(--line-soft); border-radius: 9px;
 }
 .sr-row { display: flex; gap: 8px; font-size: 11.5px; }
 .sr-k { color: var(--muted); flex: 0 0 68px; }
 .sr-v { color: var(--dim); }
 
-@media (max-width: 899px) {
-  .strat-card { padding: 12px 14px; gap: 10px; }
-  .sc-name { font-size: 15px; }
-  .sc-side { gap: 6px; }
-  .sc-metrics { gap: 8px; }
-  .strat-rules { grid-template-columns: minmax(0, 1fr); }
+/* 桌面端：候选详情为右侧研究抽屉 */
+@media (min-width: 900px) {
+  #candModal.center { align-items: stretch; justify-content: flex-end; padding: 0; background: rgba(10, 18, 24, .35); }
+  #candModal.center .modal {
+    width: 390px; max-width: 92vw; height: 100%; max-height: none; margin: 0;
+    border-radius: 14px 0 0 14px; padding: 20px 20px 24px; border-left: 1px solid var(--line);
+    box-shadow: -18px 0 42px rgba(10, 18, 24, .16);
+  }
 }
 
-.sc-wip {
-  font-size: 11px; padding: 1px 8px; border-radius: 999px;
-  color: #8a5a00; background: rgba(255, 193, 7, .16);
-  border: 1px solid rgba(255, 176, 32, .35);
+/* ---------------- 移动端：策略横向卡片，保留连续候选列表 ---------------- */
+@media (max-width: 899px) {
+  .strat-cards {
+    display: flex; flex-direction: row; width: 100%; max-width: 100%;
+    overflow-x: auto; gap: 9px; padding-bottom: 5px; scrollbar-width: none;
+  }
+  .strat-cards::-webkit-scrollbar { display: none; }
+  .strat-card { flex: 0 0 218px; width: 218px; min-height: 102px; padding: 11px 12px; border-radius: 12px; }
+  .sc-logic, .sc-line { display: none; }
+  .strat-card .sc-m:nth-child(n+3) { display: none; }
+  .sc-metrics { gap: 8px; }
+  .strat-rules { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* ===== review.css ===== */
@@ -1000,11 +995,20 @@ body.rv .rv-sec-head { margin-bottom: 12px; }
   .rv-hold-levels { gap: 12px; }
 }
 
-/* ===== 深色主题兜底：亮底深字，避免「深字压深底」看不清 ===== */
+/* ===== 黑曜石终端：深色令牌覆盖 + 琥珀交互色 ===== */
+:root {
+  --bg: #080b0f; --bg-soft: #0b1017;
+  --panel: #0f141b; --panel-2: #121b22; --panel-3: #18232c;
+  --line: #202c35; --line-soft: #1a252e;
+  --text: #eef3f6; --text-dim: #a1afb9; --text-mute: #6d7e89;
+  --accent: #f2b544; --accent-2: #ffd069; --accent-weak: rgba(242,181,68,.12);
+  --up: #ff5d64; --down: #35d19a; --good: #35d19a; --bad: #ff5d64; --warn: #f2b544;
+  --chart-grid: #1c2832; --chart-zero: #2b3a45; --chart-axis: #70818d; --chart-ink: #d8e4ea;
+}
 .nav-btn.on,
 .seg button.on {
-  color: #04141c !important;
-  background: linear-gradient(135deg, #22d3ee, #61e6c9) !important;
+  color: #17130b !important;
+  background: linear-gradient(135deg, #f2b544, #ffd069) !important;
   border-color: transparent !important;
-  box-shadow: 0 2px 10px -6px rgba(34, 211, 238, .55) !important;
+  box-shadow: 0 2px 10px -6px rgba(242, 181, 68, .55) !important;
 }

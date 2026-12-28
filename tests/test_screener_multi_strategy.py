@@ -28,6 +28,11 @@ def _engine_shell():
     eng.pool = []
     eng.pools = {}
     eng.strat = strategy_config()
+    eng.main_range = [-7.0, -3.0]
+    eng.deep_range = [-10.0, -7.0]
+    eng.sentiment = {}
+    eng.market_filter_cfg = {}
+    eng.market_filter = {"risk_off": False, "reasons": [], "label": "正常"}
     eng.errors = []
     eng.strategy_hits = {}
     eng._strat_hit_sets = {}
@@ -65,6 +70,38 @@ def test_run_cycle_exits_early_only_when_every_strategy_pool_is_empty():
     res = eng.run_cycle(beep_on_hit=False)
 
     assert res.hit_list == []
+
+
+def test_market_risk_off_blocks_new_records_but_keeps_technical_signal():
+    eng = _engine_shell()
+    cand = _candidate("limit_break")
+    eng.pools = {"low_open": [], "limit_break": [cand]}
+    eng.sentiment = {"break_ratio_pct": 52.0, "limit_up": 30, "limit_down": 4}
+    eng._collect_quotes = lambda: ({cand.thscode: {"open": 9.7, "prev": 10.0,
+                                                   "last": 9.9, "pct": -1.0}}, "fake", 0)
+    calls = []
+    eng._record_strategy_hit = lambda *a: calls.append(a)
+    eng._update_state = lambda res: None
+    eng.run_cycle(False)
+    assert cand.hit is True and cand.execution_state == "blocked"
+    assert "市场退潮过滤" in cand.blocked_reason
+    assert calls == []
+
+
+def test_zone_split_keeps_combined_ten_to_three_coverage():
+    eng = _engine_shell()
+    c1 = _candidate("low_open")
+    c1.open_pct = -5.0
+    eng._apply_zone(c1)
+    assert c1.zone == "main" and c1.hit is True
+    c2 = _candidate("low_open")
+    c2.open_pct = -8.0
+    eng._apply_zone(c2)
+    assert c2.zone == "deep" and c2.hit is True
+    c3 = _candidate("low_open")
+    c3.open_pct = -2.0
+    eng._apply_zone(c3)
+    assert c3.zone == "" and c3.hit is False
 
 
 def _sector_lead_bars():

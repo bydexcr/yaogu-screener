@@ -7,13 +7,14 @@ HTML = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light" id="metaColorScheme">
-<meta name="theme-color" content="#f7f5f1" id="metaThemeColor">
+<meta name="theme-color" content="#eef1ef" id="metaThemeColor">
 <title>大A小散 · 复盘</title>
 <link rel="stylesheet" href="/stock.css">
 <link rel="stylesheet" href="/review.css">
 <link rel="stylesheet" href="/stock-dark.css" data-theme-dark media="not all">
 <link rel="stylesheet" href="/nav.css">
 <link rel="stylesheet" href="/pages-dark.css" data-theme-dark media="not all">
+<link rel="stylesheet" href="/hybrid.css">
 </head>
 <body class="rv">
 <aside class="side" id="appSide"></aside>
@@ -52,6 +53,8 @@ HTML = r"""<!DOCTYPE html>
         </div>
       </div>
     </div>
+
+    <nav class="rv-nav" id="rvNav" aria-label="复盘章节"></nav>
 
     <div class="rv-flow" id="rvFlow">
       <div class="rv-skeleton">正在生成复盘…</div>
@@ -100,9 +103,11 @@ HTML = r"""<!DOCTYPE html>
         <div class="lbl">声音提醒</div>
         <div class="hint">选股新命中时播放提示音</div>
       </div>
-      <div class="seg" id="soundSeg">
-        <button type="button" data-sound="1">开启</button>
-        <button type="button" data-sound="0">关闭</button>
+      <div class="seg sound-seg" id="soundSeg">
+        <button type="button" data-sound-mode="off">关闭</button>
+        <button type="button" data-sound-mode="soft">轻声</button>
+        <button type="button" data-sound-mode="standard">标准</button>
+        <button type="button" data-sound-mode="alert">警示</button>
       </div>
     </div>
     <div class="settings-row" id="apiRow" hidden>
@@ -803,6 +808,28 @@ JS = r"""(function () {
     return section('4.6', '连板梯队', '', body);
   }
 
+  function buildReviewNav() {
+    const nav = el('rvNav');
+    if (!nav) return;
+    const sections = Array.from(el('rvFlow').querySelectorAll('.rv-sec'))
+      .concat([el('rvHoldings'), el('rvHits')])
+      .filter(Boolean);
+    const items = [];
+    sections.forEach((sec, i) => {
+      const title = sec.querySelector('.rv-sec-title');
+      if (!title) return;
+      if (!sec.id) sec.id = 'rv-sec-' + (i + 1);
+      const no = sec.querySelector('.rv-no');
+      items.push({ id: sec.id, name: title.textContent || ('章节 ' + (i + 1)), no: no ? no.textContent : String(i + 1) });
+    });
+    nav.innerHTML = '<div class="rv-nav-title">复盘章节</div>' + items.map((x) =>
+      '<button type="button" data-target="' + esc(x.id) + '"><span>' + esc(x.no) + '</span>' + esc(x.name) + '</button>').join('');
+    nav.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+      const target = el(b.getAttribute('data-target'));
+      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }));
+  }
+
   /* ------------------------------------------------------------------ 渲染 */
   function render(d) {
     state.data = d;
@@ -825,6 +852,7 @@ JS = r"""(function () {
       n.classList.add('clickable');
       n.addEventListener('click', () => { location.href = '/stock?q=' + encodeURIComponent(code); });
     });
+    buildReviewNav();
 
     const mainName = ((d.rotation || {}).main || {}).name;
     if (!mainName && state.retry < 8) {

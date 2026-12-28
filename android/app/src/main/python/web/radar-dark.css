@@ -4,14 +4,14 @@
    大A小散 · 视觉系统 v2（雷达页）— 与个股分析页共用同一套令牌
    ============================================================ */
 :root{
-  --bg:#070a0f; --bg-soft:#0b1017;
-  --card:#0f141c; --card-2:#141a24; --card-3:#1a2330;
-  --line:#232c3a; --line-soft:#181f29;
-  --fg:#eef3fa; --dim:#9aa7b9; --muted:#657180;
-  --hit:#ff5468; --ok:#16c784; --warn:#ffb020; --accent:#4e8cff; --accent-2:#7fb0ff;
-  --up:#ff5468; --down:#16c784;
-  --accent-weak:rgba(78, 140, 255, .10);
-  --radius:10px; --radius-sm:8px; --radius-xs:6px;
+  --bg:#080b0f; --bg-soft:#0b1017;
+  --card:#0f141c; --card-2:#121b22; --card-3:#18232c;
+  --line:#202c35; --line-soft:#1a252e;
+  --fg:#eef3f6; --dim:#a1afb9; --muted:#6d7e89;
+  --hit:#ff5d64; --ok:#35d19a; --warn:#f2b544; --accent:#f2b544; --accent-2:#ffd069;
+  --up:#ff5d64; --down:#35d19a;
+  --accent-weak:rgba(242, 181, 68, .10);
+  --radius:11px; --radius-sm:9px; --radius-xs:7px;
   --num-hero:34px; --num-key:20px; --num-body:13px;
   --mono:ui-monospace,"SF Mono","Roboto Mono","Droid Sans Mono",Menlo,Consolas,monospace;
   --font:-apple-system,"SF Pro Text","PingFang SC","HarmonyOS Sans SC","MiSans","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif;
@@ -371,11 +371,20 @@ table.cand.cand-plain{min-width:620px}
 .icon-btn:hover{color:var(--accent);border-color:var(--accent)}
 @media (min-width:900px){.icon-btn{display:grid}}
 
-/* ===== 深色主题兜底：亮底深字，避免「深字压深底」看不清 ===== */
+/* ===== 黑曜石终端：深色令牌覆盖 + 琥珀交互色 ===== */
+:root {
+  --bg: #080b0f; --bg-soft: #0b1017;
+  --panel: #0f141b; --panel-2: #121b22; --panel-3: #18232c;
+  --line: #202c35; --line-soft: #1a252e;
+  --text: #eef3f6; --text-dim: #a1afb9; --text-mute: #6d7e89;
+  --accent: #f2b544; --accent-2: #ffd069; --accent-weak: rgba(242,181,68,.12);
+  --up: #ff5d64; --down: #35d19a; --good: #35d19a; --bad: #ff5d64; --warn: #f2b544;
+  --chart-grid: #1c2832; --chart-zero: #2b3a45; --chart-axis: #70818d; --chart-ink: #d8e4ea;
+}
 .nav-btn.on,
 .seg button.on {
-  color: #04141c !important;
-  background: linear-gradient(135deg, #22d3ee, #61e6c9) !important;
+  color: #17130b !important;
+  background: linear-gradient(135deg, #f2b544, #ffd069) !important;
   border-color: transparent !important;
-  box-shadow: 0 2px 10px -6px rgba(34, 211, 238, .55) !important;
+  box-shadow: 0 2px 10px -6px rgba(242, 181, 68, .55) !important;
 }

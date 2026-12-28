@@ -39,15 +39,76 @@ DEFAULT_STRATEGY_CONFIG = {
     "high_ndays": 30,
     "t1_amount_min_yi": 10.0,
     "t_open_pct_range": [-10.0, -3.0],
-    "deep_open_pct_range": [-15.0, -10.0],
+    "main_open_pct_range": [-7.0, -3.0],
+    "deep_open_pct_range": [-10.0, -7.0],
     "limit_break_t1_min_pct": 5.0,
     "limit_break_amount_min_yi": 10.0,
     "limit_break_open_pct_range": [-5.0, -2.0],
+    "limit_break_require_reclaim_open": True,
     "lead_t1_pct_min": -3.0,
     "lead_t1_pct_max": 6.0,
     "lead_amount_min_yi": 3.0,
     "lead_open_pct_range": [-5.0, 3.0],
+    "pullback_amount_min_yi": 5.0,
+    "pullback_vol_shrink_max": 0.8,
+    "pullback_t1_pct_min": -5.0,
+    "pullback_t1_pct_max": 3.0,
+    "pullback_ma_near_pct": 3.5,
+    "pullback_open_pct_range": [-3.0, 4.0],
+    "pullback_require_reclaim_open": True,
 }
+
+DEFAULT_MARKET_FILTER = {
+    "enabled": True,
+    "max_break_ratio_pct": 45.0,
+    "max_limit_down": 20,
+}
+
+
+def market_filter_state(sentiment: Optional[dict],
+                        cfg_filter: Optional[dict] = None) -> dict:
+    """根据当日情绪快照判断是否进入退潮禁做区。数据缺失时保持放行。"""
+    cfg = {**DEFAULT_MARKET_FILTER, **(cfg_filter or {})}
+    if not cfg.get("enabled", True) or not isinstance(sentiment, dict) or not sentiment:
+        return {"risk_off": False, "reasons": [], "label": "正常"}
+    reasons = []
+    br = sentiment.get("break_ratio_pct")
+    try:
+        if br is not None and float(br) >= float(cfg["max_break_ratio_pct"]):
+            reasons.append(f"炸板率 {float(br):.1f}% ≥ {float(cfg['max_break_ratio_pct']):.1f}%")
+    except (TypeError, ValueError):
+        pass
+    try:
+        lu = int(sentiment.get("limit_up", -1))
+        ld = int(sentiment.get("limit_down", -1))
+        if ld >= int(cfg["max_limit_down"]) and ld >= lu:
+            reasons.append(f"跌停 {ld} ≥ 涨停 {lu}")
+    except (TypeError, ValueError):
+        pass
+    return {"risk_off": bool(reasons), "reasons": reasons,
+            "label": "退潮过滤" if reasons else "正常"}
+
+
+def execution_state(cand: "Candidate", last_price: Optional[float],
+                    cfg_strategy: Optional[dict] = None) -> str:
+    """区分技术命中与实际可执行状态；不修改 cand.hit。"""
+    if not cand.hit:
+        return ""
+    cfg = strategy_config(cfg_strategy)
+    sid = cand.strategy or "low_open"
+    if sid == "limit_break" and cfg.get("limit_break_require_reclaim_open", True):
+        if last_price is None or cand.open_price is None:
+            return "pending"
+        return "confirmed" if last_price > cand.open_price else "pending"
+    if sid == "trend_pullback" and cfg.get("pullback_require_reclaim_open", True):
+        if last_price is None or cand.open_price is None:
+            return "pending"
+        return "confirmed" if last_price > cand.open_price else "pending"
+    if sid == "low_open":
+        if last_price is None or cand.open_price is None:
+            return "pending"
+        return "confirmed" if last_price >= cand.open_price else "pending"
+    return "confirmed"
 
 
 def strategy_config(overrides: Optional[dict] = None) -> dict:
@@ -55,6 +116,15 @@ def strategy_config(overrides: Optional[dict] = None) -> dict:
     out = deepcopy(DEFAULT_STRATEGY_CONFIG)
     if overrides:
         out.update(deepcopy(overrides))
+        # 旧版 main 为 [-10,-3]、deep 为 [-15,-10]，而 only_main_board=True 时
+        # 主板不可能跌到 -15%；缺少新分区键时自动迁移到 -7~-3 / -10~-7。
+        old_deep = out.get("deep_open_pct_range")
+        if "main_open_pct_range" not in overrides and isinstance(old_deep, list):
+            try:
+                if float(old_deep[0]) == -15.0 and float(old_deep[1]) == -10.0:
+                    out["deep_open_pct_range"] = deepcopy(DEFAULT_STRATEGY_CONFIG["deep_open_pct_range"])
+            except (TypeError, ValueError, IndexError):
+                pass
     return out
 
 
@@ -127,7 +197,7 @@ STRATEGIES = [
         "name": "低吸反包",
         "logic": "T-1 涨停/大涨，T 日恐慌低开 → 开盘低吸，赌日内修复",
         "cond": "T-1 涨幅 >8% 或涨停 · 仅主板 · 成交额 ≥10 亿",
-        "trigger": "T 日开盘 −10%~−3%",
+        "trigger": "T 日开盘 −10%~−3%（主栏 −7%~−3% / 深水 −10%~−7%）",
         "exit": "日内收盘卖出；跌破 −3% 止损",
         "data": "全市场日线 + T-1 涨停池",
         "accent": "hit",
@@ -140,13 +210,25 @@ STRATEGIES = [
         "name": "炸板回封",
         "logic": "T-1 冲涨停被砸（炸板），T 日小幅低开不破前低 → 有资金但没守住，回封概率高",
         "cond": "T-1 炸板 · T-1 涨幅 ≥5% · 成交额 ≥10 亿",
-        "trigger": "T 日开盘 −5%~−2%，且未跌破 T-1 最低价",
+        "trigger": "T 日开盘 −5%~−2%，不破 T-1 最低价，并等待价格重新站上开盘价",
         "exit": "日内 +3% 止盈 / −3% 止损（回封失败就走）",
         "data": "T-1 炸板池 + 全市场日线",
         "accent": "warn",
         "validated": True,
         "evidence": "400 日回测：开盘 −8~+2% 原设无优势（+0.24%、胜率 39.9%、三折递减）；"
                     "收紧到 −5~−2% + 额≥10亿 + 涨≥5% 后 +0.71%（胜率 43.5%、日内 52.7%），三折全正",
+    },
+    {
+        "id": "trend_pullback",
+        "name": "趋势回踩",
+        "logic": "20/60 日上升趋势中缩量回踩 10 日线，次日重新站上开盘价后确认",
+        "cond": "收盘>MA20>MA60且MA20上行 · 回踩MA10 · 缩量≤80% · 成交额≥5亿",
+        "trigger": "T 日开盘 −3%~+4%，不破 T-1 低点，并等待价格重新站上开盘价",
+        "exit": "持股 3~5 日；+3%~+5% 止盈 / −3% 左右止损",
+        "data": "全市场日线（手机端暂不计算）",
+        "accent": "accent",
+        "validated": False,
+        "evidence": "新上线，尚无足够长周期样本；先作为研究策略纸面/模拟观察，补齐成本与样本外验证后再决定是否升级为核心策略",
     },
     {
         "id": "sector_lead",
@@ -210,6 +292,8 @@ class Candidate:
     hit_since: Optional[str] = None
     alert_round: int = 0
     hit_time: str = ""               # 命中时间（详情弹窗显示；策略命中也要写回）
+    execution_state: str = ""        # confirmed / pending / blocked
+    blocked_reason: str = ""         # 市场过滤或执行条件未满足的原因
     # ---- 多策略标签（S1 低吸反包 / S2 炸板回封 / S3 板块资金先行）----
     strategy: str = "low_open"       # 产出该候选的策略 id
     strategy_name: str = ""           # 展示用中文名（引擎按注册表回填）
@@ -439,6 +523,72 @@ def evaluate_sector_lead(bars: Sequence[DailyBar], thscode: str, name: str,
     return cand
 
 
+def evaluate_trend_pullback(bars: Sequence[DailyBar], thscode: str, name: str,
+                            t1_date: str, t2_date: str, cfg_strategy: dict,
+                            exclude_st: bool = True, exclude_bj: bool = True) -> Optional[Candidate]:
+    """趋势回踩：上升趋势中缩量回踩 MA10，等待次日重新站上开盘价确认。"""
+    cfg = strategy_config(cfg_strategy)
+    if exclude_bj and is_bj(thscode):
+        return None
+    if exclude_st and is_st(name):
+        return None
+    if bool(cfg.get("only_main_board", True)) and board_key(thscode) != "main":
+        return None
+    i1, i2 = _locate_t1(bars, t1_date, t2_date)
+    if i1 is None or i2 is None or i1 < 65:
+        return None
+    closes = [b.close for b in bars[:i1 + 1]]
+    mean = lambda seq: sum(seq) / len(seq) if seq else 0.0
+    ma10 = mean(closes[-10:])
+    ma20 = mean(closes[-20:])
+    ma60 = mean(closes[-60:])
+    ma20_prev5 = mean(closes[-25:-5])
+    ma60_prev5 = mean(closes[-65:-5])
+    t1 = bars[i1]
+    if ma10 <= 0 or ma20 <= 0 or ma60 <= 0:
+        return None
+    if not (t1.close > ma20 > ma60):
+        return None
+    if ma20 <= ma20_prev5 or ma60 < ma60_prev5 * 0.995:
+        return None
+    lo_pct = float(cfg["pullback_t1_pct_min"])
+    hi_pct = float(cfg["pullback_t1_pct_max"])
+    amount_min = float(cfg["pullback_amount_min_yi"]) * 1e8
+    near_pct = float(cfg["pullback_ma_near_pct"])
+    shrink_max = float(cfg["pullback_vol_shrink_max"])
+    cand = _base_candidate(bars, i1, i2, thscode, name, t1_date, t2_date,
+                           "trend_pullback", 60)
+    if cand is None or not (lo_pct <= cand.t1_pct <= hi_pct):
+        return None
+    if t1.amount < amount_min:
+        return None
+    if t1.close < ma20 * 0.995:
+        return None
+    pullback_dist = min(abs(t1.low - ma10), abs(t1.close - ma10)) / ma10 * 100.0
+    if pullback_dist > near_pct:
+        return None
+    prev5 = bars[max(0, i1 - 5):i1]
+    avg_vol = mean([b.volume for b in prev5])
+    vol_ratio5 = (t1.volume / avg_vol) if avg_vol > 0 else float("inf")
+    if vol_ratio5 > shrink_max:
+        return None
+    slope20 = (ma20 / ma20_prev5 - 1.0) * 100.0
+    trend_score = 52.0 + max(0.0, slope20) * 7.0 + max(0.0, shrink_max - vol_ratio5) * 25.0
+    trend_score += min(t1.amount / 1e8, 20.0) * 0.5
+    cand.score = round(max(0.0, min(100.0, trend_score)), 1)
+    cand.extra = {
+        "ma10": round(ma10, 2), "ma20": round(ma20, 2), "ma60": round(ma60, 2),
+        "ma20_slope_pct": round(slope20, 2), "pullback_dist_pct": round(pullback_dist, 2),
+        "vol_ratio5": round(vol_ratio5, 2),
+    }
+    cand.reason_text = (
+        "MA20>MA60 且 MA20 上行 %.2f%%；T-1 缩量至 5 日均量 %.0f%%，"
+        "回踩 MA10 距离 %.2f%%，成交额 %.1f 亿"
+        % (slope20, vol_ratio5 * 100.0, pullback_dist, cand.t1_amount_yi)
+    )
+    return cand
+
+
 def evaluate_stock(bars: Sequence[DailyBar], thscode: str, name: str,
                    t1_date: str, t2_date: str, cfg_strategy: dict,
                    exclude_st: bool = True, exclude_bj: bool = True) -> Optional[Candidate]:
@@ -531,6 +681,7 @@ def apply_trigger(cand: Candidate, open_price: Optional[float],
     · low_open    ：开盘涨跌幅 ∈ t_open_pct_range（默认 -10~-3）
     · limit_break ：开盘 ∈ limit_break_open_pct_range（默认 -5~-2）且开盘不跌破 T-1 最低价
     · sector_lead ：开盘 ∈ lead_open_pct_range（默认 -5~+3）
+    · trend_pullback：开盘 ∈ pullback_open_pct_range（默认 -3~+4）且不显著跌破 T-1 低点
     """
     cfg = strategy_config(cfg_strategy)
     sid = strategy_id or cand.strategy or "low_open"
@@ -556,6 +707,13 @@ def apply_trigger(cand: Candidate, open_price: Optional[float],
     if sid == "sector_lead":
         lo, hi = cfg["lead_open_pct_range"]
         cand.hit = bool(lo <= cand.open_pct <= hi)
+        return cand.hit
+    if sid == "trend_pullback":
+        lo, hi = cfg["pullback_open_pct_range"]
+        ok = lo <= cand.open_pct <= hi
+        if ok and cand.t1_low and open_price < cand.t1_low * 0.995:
+            ok = False
+        cand.hit = bool(ok)
         return cand.hit
     lo, hi = cfg["t_open_pct_range"]
     cand.hit = bool(lo <= cand.open_pct <= hi)

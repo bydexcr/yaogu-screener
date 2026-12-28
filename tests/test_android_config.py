@@ -37,7 +37,8 @@ def test_fresh_android_config_copies_the_bundled_tuned_config(tmp_path):
     assert data["strategy"]["only_main_board"] is True
     assert data["strategy"]["t1_amount_min_yi"] == 10.0
     assert data["strategy"]["t_open_pct_range"] == [-10.0, -3.0]
-    assert data["strategy"]["deep_open_pct_range"] == [-15.0, -10.0]
+    assert data["strategy"]["main_open_pct_range"] == [-7.0, -3.0]
+    assert data["strategy"]["deep_open_pct_range"] == [-10.0, -7.0]
     assert data["strategy"]["limit_break_open_pct_range"] == [-5.0, -2.0]
 
 

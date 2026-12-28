@@ -43,7 +43,7 @@ python scripts/check_sync.py
 
 **不要**把 `_part_*.js` / `_part_*.css` / `build_*.py` / `dev_server.py` 放进 APK 目录 —— `check_sync.py` 会直接报错。
 
-`scripts/check_sync.py` 输出 `✓ 副本一致性检查通过（web 38 个运行时文件 / mobile / strategy.py）` 才算干净。
+`scripts/check_sync.py` 输出 `✓ 副本一致性检查通过（web 39 个运行时文件 / mobile / strategy.py）` 才算干净。
 
 ## 三、提交前检查清单
 

@@ -49,8 +49,9 @@ def test_pc_engine_restores_all_hits_without_retriggering(tmp_path):
     assert eng._strat_hit_sets["limit_break"] == {"002594.SZ"}
 
 
-def test_mobile_engine_persists_and_restores_strategy_hits(tmp_path):
+def test_mobile_engine_persists_and_restores_strategy_hits(tmp_path, monkeypatch):
     day = "2026-12-25"
+    monkeypatch.setattr(LM, "now_str", lambda: day + " 10:00:00")
     eng = object.__new__(LM.MobileEngine)
     eng.t_date, eng.data_dir, eng.errors = day, tmp_path, []
     eng._notify_on = False

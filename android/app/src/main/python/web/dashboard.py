@@ -128,6 +128,10 @@ def _load_nav_css() -> str:
     return _read_asset("nav.css", "NAV_CSS", "web.nav_assets")
 
 
+def _load_hybrid_css() -> str:
+    return _read_asset("hybrid.css", "CSS", "web.hybrid_assets")
+
+
 def _load_nav_js() -> str:
     return _read_asset("nav.js", "NAV_JS", "web.nav_assets")
 
@@ -775,24 +779,37 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path.startswith("/api/sound"):
             eng = self._engine
-            raw = (qs.get("on", [""])[0] or "").strip().lower()
-            if raw in ("1", "true", "on", "yes"):
-                desired = True
-            elif raw in ("0", "false", "off", "no"):
-                desired = False
-            elif raw == "":
-                cur = bool(getattr(eng, "sound_enabled", True)
-                           and not getattr(eng, "sound_cli_disabled", False))
-                self._json({"ok": True, "sound": cur})
+            mode_raw = (qs.get("mode", [""])[0] or "").strip().lower()
+            on_raw = (qs.get("on", [""])[0] or "").strip().lower()
+            modes = ["off", "soft", "standard", "alert"]
+            if mode_raw:
+                if mode_raw not in modes:
+                    self._json({"ok": False, "error": "mode 只能是 off/soft/standard/alert"}, 400)
+                    return
+                if eng is None or not hasattr(eng, "set_sound_mode"):
+                    self._json({"ok": False, "error": "当前引擎不支持多档声音设置"}, 501)
+                    return
+                mode = eng.set_sound_mode(mode_raw)
+                self._json({"ok": True, "sound": mode != "off", "sound_mode": mode, "modes": modes})
                 return
-            else:
+            if on_raw in ("1", "true", "on", "yes", "0", "false", "off", "no"):
+                desired = on_raw in ("1", "true", "on", "yes")
+                if eng is None or not hasattr(eng, "set_sound_enabled"):
+                    self._json({"ok": False, "error": "当前引擎不支持动态声音开关"}, 501)
+                    return
+                sound = bool(eng.set_sound_enabled(desired))
+                mode = getattr(eng, "sound_mode", "off" if not sound else "standard")
+                self._json({"ok": True, "sound": sound, "sound_mode": mode, "modes": modes})
+                return
+            if on_raw:
                 self._json({"ok": False, "error": "参数 on 只能是 1/0"}, 400)
                 return
-            if eng is None or not hasattr(eng, "set_sound_enabled"):
-                self._json({"ok": False, "error": "当前引擎不支持动态声音开关"}, 501)
-                return
-            sound = bool(eng.set_sound_enabled(desired))
-            self._json({"ok": True, "sound": sound})
+            cur = bool(getattr(eng, "sound_enabled", True)
+                       and not getattr(eng, "sound_cli_disabled", False))
+            mode = getattr(eng, "sound_mode", "standard" if cur else "off")
+            if getattr(eng, "sound_cli_disabled", False):
+                cur, mode = False, "off"
+            self._json({"ok": True, "sound": cur, "sound_mode": mode, "modes": modes})
             return
         if path.startswith("/api/diag"):
             self._json(self._safe(api_diag))
@@ -872,6 +889,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path in ("/nav.css",):
             self._send(200, _load_nav_css().encode("utf-8"), "text/css; charset=utf-8")
+            return
+        if path in ("/hybrid.css",):
+            self._send(200, _load_hybrid_css().encode("utf-8"), "text/css; charset=utf-8")
             return
         if path in ("/nav.js",):
             self._send(200, _load_nav_js().encode("utf-8"), "text/javascript; charset=utf-8")

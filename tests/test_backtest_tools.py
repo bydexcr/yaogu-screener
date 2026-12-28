@@ -83,6 +83,9 @@ def test_forward_row_computes_stop_loss_caliber():
     assert row["dd_low"] == -5.0
     assert row["r0_stop"] == -3.0
     assert row["r1"] == 3.0
+    net = BT._forward_row(cand, bt, -5.0, fwd, 1, cost_bps=15.0)
+    assert net["r0_close"] == 2.85
+    assert net["r0_stop"] == -3.15
 
 
 def test_sector_lead_cli_refuses_fake_daily_backtest(monkeypatch, capsys):

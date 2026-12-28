@@ -7,13 +7,14 @@ HTML = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light" id="metaColorScheme">
-<meta name="theme-color" content="#f7f5f1" id="metaThemeColor">
+<meta name="theme-color" content="#eef1ef" id="metaThemeColor">
 <title>大A小散 · 个股分析</title>
 <link rel="stylesheet" href="/stock.css">
 <link rel="stylesheet" href="/stock-dark.css" data-theme-dark media="not all">
 <link rel="stylesheet" href="/nav.css">
 <link rel="stylesheet" href="/analysis.css">
 <link rel="stylesheet" href="/pages-dark.css" data-theme-dark media="not all">
+<link rel="stylesheet" href="/hybrid.css">
 </head>
 <body class="an">
 <aside class="side" id="appSide"></aside>
@@ -127,9 +128,11 @@ HTML = r"""<!DOCTYPE html>
         <div class="lbl">声音提醒</div>
         <div class="hint">选股新命中时播放提示音</div>
       </div>
-      <div class="seg" id="soundSeg">
-        <button type="button" data-sound="1">开启</button>
-        <button type="button" data-sound="0">关闭</button>
+      <div class="seg sound-seg" id="soundSeg">
+        <button type="button" data-sound-mode="off">关闭</button>
+        <button type="button" data-sound-mode="soft">轻声</button>
+        <button type="button" data-sound-mode="standard">标准</button>
+        <button type="button" data-sound-mode="alert">警示</button>
       </div>
     </div>
     <div class="settings-row" id="apiRow" hidden>
@@ -159,25 +162,25 @@ CSS = r"""/* ============================================================
 :root {
   /* 表面层级：底 → 卡片 → 嵌套块 → 交互态 */
   /* 微暖纸色：不用冷蓝灰（那是最典型的"AI SaaS 背景"） */
-  --bg: #f7f5f1;
-  --bg-soft: #efece6;
+  --bg: #eef1ef;
+  --bg-soft: #e6ebea;
   --panel: #ffffff;
-  --panel-2: #f4f1eb;
-  --panel-3: #e9e5dc;
+  --panel-2: #f6f8f7;
+  --panel-3: #e9eeed;
 
   /* 描边：低对比发丝线（分区带靠它切段） */
-  --line: #ddd8cf;
-  --line-soft: #e9e4db;
+  --line: #d9e1e0;
+  --line-soft: #e7eceb;
 
   /* 文本：三级灰阶，偏墨色 */
-  --text: #14181d;
-  --text-dim: #4c545e;
-  --text-mute: #828b96;
+  --text: #14212b;
+  --text-dim: #52616b;
+  --text-mute: #85929a;
 
   /* 主色：只用于"可点击 / 已选中"，不承担信息强调 */
-  --accent: #1e4fbf;
-  --accent-2: #2f6fd0;
-  --accent-weak: rgba(30, 79, 191, .10);
+  --accent: #168c9b;
+  --accent-2: #20a4b3;
+  --accent-weak: rgba(22, 140, 155, .10);
 
   /* 数字三档：一个 hero + 一组 key + 正文 */
   --num-hero: 34px;
@@ -185,23 +188,23 @@ CSS = r"""/* ============================================================
   --num-body: 13px;
 
   /* 语义色：红涨绿跌（A 股习惯） */
-  --up: #e11d33;
-  --down: #0d9b6c;
-  --good: #0d9b6c;
-  --bad: #e11d33;
-  --warn: #c77700;
+  --up: #df4b52;
+  --down: #17986a;
+  --good: #17986a;
+  --bad: #df4b52;
+  --warn: #c48319;
 
   /* 圆角 / 阴影 / 字体 */
-  --radius-lg: 12px;
-  --radius: 10px;
-  --radius-sm: 8px;
-  --radius-xs: 6px;
-  --shadow: 0 18px 40px -28px rgba(15, 32, 51, .16);
+  --radius-lg: 14px;
+  --radius: 11px;
+  --radius-sm: 9px;
+  --radius-xs: 7px;
+  --shadow: 0 8px 24px -18px rgba(18, 35, 46, .20);
   /* 图表配色（跟随浅色/深色主题） */
-  --chart-grid: #e6e1d8;
-  --chart-zero: #ddd8cf;
-  --chart-axis: #828b96;
-  --chart-ink: #2a3138;
+  --chart-grid: #e4eae9;
+  --chart-zero: #d3dcdb;
+  --chart-axis: #85929a;
+  --chart-ink: #263842;
   --mono: ui-monospace, "SF Mono", "Roboto Mono", "Droid Sans Mono", Menlo, Consolas, monospace;
   --font: -apple-system, "SF Pro Text", "PingFang SC", "HarmonyOS Sans SC", "MiSans",
           "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;

@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
@@ -47,19 +48,22 @@ class SettingsActivity : Activity() {
         val cbSt = findViewById<CheckBox>(R.id.cb_st)
         val cbBj = findViewById<CheckBox>(R.id.cb_bj)
         val swSound = findViewById<android.widget.Switch>(R.id.sw_sound)
+        val spNotifyMode = findViewById<Spinner>(R.id.sp_notify_mode)
+        val spSoundMode = findViewById<Spinner>(R.id.sp_sound_mode)
         val rbLight = findViewById<android.widget.RadioButton>(R.id.rb_theme_light)
         val rbDark = findViewById<android.widget.RadioButton>(R.id.rb_theme_dark)
 
-        val mainR = strat.optJSONArray("t_open_pct_range")
+        val mainR = strat.optJSONArray("main_open_pct_range")
+            ?: strat.optJSONArray("t_open_pct_range")
         val deepR = strat.optJSONArray("deep_open_pct_range")
         etKey.setText(prefs.getString("api_key", "") ?: "")
         etInterval.setText(cfg.optInt("interval_seconds", 30).toString())
-        etMainLo.setText((mainR?.optDouble(0, -8.0) ?: -8.0).toString())
-        etMainHi.setText((mainR?.optDouble(1, -5.0) ?: -5.0).toString())
+        etMainLo.setText((mainR?.optDouble(0, -7.0) ?: -7.0).toString())
+        etMainHi.setText((mainR?.optDouble(1, -3.0) ?: -3.0).toString())
         etDeepLo.setText((deepR?.optDouble(0, -10.0) ?: -10.0).toString())
         etDeepHi.setText((deepR?.optDouble(1, -7.0) ?: -7.0).toString())
         etMinGain.setText(strat.optDouble("t1_gain_min_pct", 8.0).toString())
-        etMinAmount.setText(strat.optDouble("t1_amount_min_yi", 5.0).toString())
+        etMinAmount.setText(strat.optDouble("t1_amount_min_yi", 10.0).toString())
         etNdays.setText(strat.optInt("high_ndays", 30).toString())
         // 自选股同步源：手机拉取电脑端 /api/watchlist 的地址（留空＝只用手机本地）
         etWatchSrc.setText(cfg.optString("watch_source", ""))
@@ -72,7 +76,14 @@ class SettingsActivity : Activity() {
         cbMainOnly.isChecked = strat.optBoolean("only_main_board", true)
         cbSt.isChecked = cfg.optBoolean("exclude_st", true)
         cbBj.isChecked = cfg.optBoolean("exclude_bj", true)
-        swSound.isChecked = (cfg.optJSONObject("notify")?.optBoolean("sound", true) ?: true)
+        val notifyCfg = cfg.optJSONObject("notify") ?: JSONObject()
+        swSound.isChecked = notifyCfg.optBoolean("sound", true)
+        val soundModeCodes = arrayOf("soft", "standard", "alert")
+        spSoundMode.setSelection(
+            soundModeCodes.indexOf(notifyCfg.optString("sound_mode", "standard")).coerceAtLeast(0))
+        val notifyModeCodes = arrayOf("all", "important", "risk", "mute")
+        spNotifyMode.setSelection(
+            notifyModeCodes.indexOf(notifyCfg.optString("mode", "all")).coerceAtLeast(0))
         val darkTheme = prefs.getString("theme", "light") == "dark"
         rbDark.isChecked = darkTheme
         rbLight.isChecked = !darkTheme
@@ -123,8 +134,9 @@ class SettingsActivity : Activity() {
                 st.put("only_main_board", cbMainOnly.isChecked)
                 st.put("high_ndays", ndays)
                 st.put("t1_amount_min_yi", amount)
-                st.put("t_open_pct_range", org.json.JSONArray().put(ml).put(mh))
+                st.put("main_open_pct_range", org.json.JSONArray().put(ml).put(mh))
                 st.put("deep_open_pct_range", org.json.JSONArray().put(dl).put(dh))
+                st.put("t_open_pct_range", org.json.JSONArray().put(minOf(ml, dl)).put(maxOf(mh, dh)))
                 out.put("strategy", st)
                 out.put("intraday", JSONObject()
                     .put("confirm_above_open", true)
@@ -135,7 +147,12 @@ class SettingsActivity : Activity() {
                     throw IllegalArgumentException("同步地址要以 http:// 开头，例如 http://192.168.1.10:8311")
                 }
                 out.put("watch_source", watchSrc)
-                out.put("notify", JSONObject().put("enabled", true).put("sound", swSound.isChecked))
+                val notifyOut = JSONObject(notifyCfg.toString())
+                notifyOut.put("enabled", true)
+                notifyOut.put("sound", swSound.isChecked)
+                notifyOut.put("sound_mode", soundModeCodes[spSoundMode.selectedItemPosition])
+                notifyOut.put("mode", notifyModeCodes[spNotifyMode.selectedItemPosition])
+                out.put("notify", notifyOut)
                 out.put("exclude_st", cbSt.isChecked)
                 out.put("exclude_bj", cbBj.isChecked)
                 cfgFile.writeText(out.toString(2))

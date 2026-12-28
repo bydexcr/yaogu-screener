@@ -25,9 +25,13 @@
       -10.0,
       -3.0
     ],
+    "main_open_pct_range": [
+      -7.0,
+      -3.0
+    ],
     "deep_open_pct_range": [
-      -15.0,
-      -10.0
+      -10.0,
+      -7.0
     ],
     "limit_break_t1_min_pct": 5.0,
     "limit_break_amount_min_yi": 10.0,
@@ -35,13 +39,29 @@
       -5.0,
       -2.0
     ],
+    "limit_break_require_reclaim_open": true,
     "lead_t1_pct_min": -3.0,
     "lead_t1_pct_max": 6.0,
     "lead_amount_min_yi": 3.0,
     "lead_open_pct_range": [
       -5.0,
       3.0
-    ]
+    ],
+    "pullback_amount_min_yi": 5.0,
+    "pullback_vol_shrink_max": 0.8,
+    "pullback_t1_pct_min": -5.0,
+    "pullback_t1_pct_max": 3.0,
+    "pullback_ma_near_pct": 3.5,
+    "pullback_open_pct_range": [
+      -3.0,
+      4.0
+    ],
+    "pullback_require_reclaim_open": true
+  },
+  "market_filter": {
+    "enabled": true,
+    "max_break_ratio_pct": 45.0,
+    "max_limit_down": 20
   },
   "sentiment_refresh_seconds": 60,
   "auto_sync_daily": false,
@@ -92,6 +112,7 @@
     "token": ""
   },
   "sound": true,
+  "sound_mode": "standard",
   "log_file": true,
   "timezone": "Asia/Shanghai"
 }

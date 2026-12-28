@@ -26,7 +26,7 @@ RUNTIME_WEB = [
     "__init__.py", "dashboard.py",
     "stock_data.py", "stock_analysis.py", "stock_market.py", "stock_review.py",
     "hit_log.py", "hit_ledger.py", "market_text.py",
-    "nav.css", "nav.js", "overview.html", "overview.css", "overview.js",
+    "nav.css", "nav.js", "hybrid.css", "overview.html", "overview.css", "overview.js",
     "analysis.css",
     "radar.css",
     "pages-dark.css",

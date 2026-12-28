@@ -24,7 +24,8 @@ BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 
 from strategy import (DailyBar, apply_cond5, apply_trigger, board_key,  # noqa: E402
-                      evaluate_limit_break, evaluate_stock, strategy_config)
+                      evaluate_limit_break, evaluate_stock, evaluate_trend_pullback,
+                      strategy_config)
 from datasource.hithink_source import HithinkSource  # noqa: E402
 
 STOP_PCT = -3.0
@@ -80,6 +81,9 @@ def evaluate_signal(strategy: str, bars: List[DailyBar], code: str, name: str,
         cand = evaluate_limit_break(upto, code, name, t1_date, t2_date, cfg,
                                     break_info=info, exclude_st=exclude_st,
                                     exclude_bj=exclude_bj)
+    elif strategy == "trend_pullback":
+        cand = evaluate_trend_pullback(upto, code, name, t1_date, t2_date, cfg,
+                                       exclude_st=exclude_st, exclude_bj=exclude_bj)
     else:
         raise ValueError("unsupported backtest strategy: %s" % strategy)
     if cand is None:
@@ -92,7 +96,7 @@ def evaluate_signal(strategy: str, bars: List[DailyBar], code: str, name: str,
         apply_cond5(cand, bt.open, cand.t1_close, bt.close, last_pct, cfg)
     else:
         apply_trigger(cand, bt.open, cand.t1_close, bt.close, last_pct,
-                      cfg, "limit_break")
+                      cfg, strategy)
     if not cand.hit:
         return None
     return cand, bt, cand.open_pct
@@ -110,19 +114,20 @@ def _stats(rows: List[dict], key: str) -> Optional[dict]:
 
 
 def _forward_row(cand, bt: DailyBar, open_pct: float,
-                 fwd: List[DailyBar], horizon: int) -> dict:
+                 fwd: List[DailyBar], horizon: int, cost_bps: float = 0.0) -> dict:
     buy = bt.open
+    cost_pct = max(0.0, float(cost_bps)) / 100.0
     r0 = (bt.close / buy - 1.0) * 100.0 if buy > 0 else None
     dd = (bt.low / buy - 1.0) * 100.0 if buy > 0 else None
     r0_stop = STOP_PCT if dd is not None and dd <= STOP_PCT else r0
-    rets = [((f.close / buy - 1.0) * 100.0 if buy > 0 else None) for f in fwd]
+    rets = [((f.close / buy - 1.0) * 100.0 - cost_pct if buy > 0 else None) for f in fwd]
     row = {
         "T": bt.date, "thscode": cand.thscode, "name": cand.name,
         "strategy": cand.strategy, "t1_pct": round(cand.t1_pct, 2),
         "amount_yi": round(cand.t1_amount_yi, 2),
         "open_pct": round(open_pct, 2) if open_pct is not None else None,
-        "r0_close": round(r0, 2) if r0 is not None else None,
-        "r0_stop": round(r0_stop, 2) if r0_stop is not None else None,
+        "r0_close": round(r0 - cost_pct, 2) if r0 is not None else None,
+        "r0_stop": round(r0_stop - cost_pct, 2) if r0_stop is not None else None,
         "dd_low": round(dd, 2) if dd is not None else None,
         "承接": bool(bt.close >= buy),
     }
@@ -134,13 +139,15 @@ def _forward_row(cand, bt: DailyBar, open_pct: float,
 def main() -> int:
     ap = argparse.ArgumentParser(description="多策略离线回测（统一实时策略口径）")
     ap.add_argument("--db", default=str(BASE / "data" / "market.duckdb"))
-    ap.add_argument("--strategy", choices=("low_open", "limit_break", "sector_lead"),
+    ap.add_argument("--strategy", choices=("low_open", "limit_break", "trend_pullback", "sector_lead"),
                     default="low_open")
     ap.add_argument("--from", dest="frm", default=None, help="起始 T 日(含)")
     ap.add_argument("--to", dest="to", default=None, help="结束 T 日(含)")
     ap.add_argument("--horizon", type=int, default=3, help="观察 T+1..T+N")
     ap.add_argument("--lo", type=float, default=None, help="覆盖策略触发区间下限%%")
     ap.add_argument("--hi", type=float, default=None, help="覆盖策略触发区间上限%%")
+    ap.add_argument("--cost-bps", type=float, default=0.0,
+                    help="单笔往返成本（基点，1bp=0.01%%；建议至少 15bp）")
     args = ap.parse_args()
 
     if args.strategy == "sector_lead":
@@ -153,10 +160,14 @@ def main() -> int:
         lo0, hi0 = cfg["t_open_pct_range"]
         cfg["t_open_pct_range"] = [lo0 if args.lo is None else args.lo,
                                    hi0 if args.hi is None else args.hi]
-    else:
+    elif args.strategy == "limit_break":
         lo0, hi0 = cfg["limit_break_open_pct_range"]
         cfg["limit_break_open_pct_range"] = [lo0 if args.lo is None else args.lo,
                                              hi0 if args.hi is None else args.hi]
+    else:
+        lo0, hi0 = cfg["pullback_open_pct_range"]
+        cfg["pullback_open_pct_range"] = [lo0 if args.lo is None else args.lo,
+                                          hi0 if args.hi is None else args.hi]
 
     hs = HithinkSource(db_path=args.db, cache_dir=str(BASE / "output"))
     cal = hs.local_distinct_dates()
@@ -176,7 +187,8 @@ def main() -> int:
         return 1
 
     i_to = cal.index(to)
-    look = cal[max(0, cal.index(frm) - 35)]
+    look_back = 80 if args.strategy == "trend_pullback" else 35
+    look = cal[max(0, cal.index(frm) - look_back)]
     end_d = cal[min(len(cal) - 1, i_to + args.horizon)]
     print(f"[回测:{args.strategy}] 窗口 {look} ~ {end_d}，T 日区间 {frm} ~ {to}，horizon={args.horizon}")
     bars_map = hs.local_bar_rows(look, end_d)
@@ -209,7 +221,7 @@ def main() -> int:
                 continue
             cand, bt, open_pct = got
             fwd = [b for b in bars if b.date > t_date][:args.horizon]
-            rows_hit.append(_forward_row(cand, bt, open_pct, fwd, args.horizon))
+            rows_hit.append(_forward_row(cand, bt, open_pct, fwd, args.horizon, args.cost_bps))
             day_hits += 1
         print(f"  T={t_date} 命中 {day_hits} 只")
 
@@ -226,6 +238,8 @@ def main() -> int:
     lines = [f"{'=' * 78}",
              f"{args.strategy} 离线回测  T ∈ [{frm}, {to}]  命中 {n} 次",
              f"{'=' * 78}"]
+    if args.cost_bps:
+        lines.append(f"已扣除单笔往返成本：{args.cost_bps:.1f} bp")
     if not n:
         lines.append("该区间无命中，无法统计。")
     else:
@@ -240,10 +254,12 @@ def main() -> int:
                              f"median={s['median']:>7}% win={s['win']}%")
         if args.strategy == "limit_break":
             lines.append("口径提示：日线无法还原 +3% 止盈/-3% 止损先后；r0_stop 仅表示最低触及 -3% 时按 -3% 离场。")
+        elif args.strategy == "trend_pullback":
+            lines.append("口径提示：日线回测只验证 T 日开盘触发；实时执行仍要求价格重新站上开盘价。")
     lines.append(f"明细已写 {out_csv}")
     print("\n".join(lines))
 
-    summary = {"strategy": args.strategy, "from": frm, "to": to,
+    summary = {"strategy": args.strategy, "from": frm, "to": to, "cost_bps": args.cost_bps,
                "horizon": args.horizon, "hits": n, "days": total_days,
                "r_stats": {k: _stats(rows_hit, k) for k in
                            (["r0_close", "r0_stop", "dd_low"]

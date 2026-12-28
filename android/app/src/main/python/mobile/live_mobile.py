@@ -27,8 +27,8 @@ ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))      # strategy.py / web/
 sys.path.insert(0, str(HERE))      # rest_client / pool_mobile / notify_mobile
 
-from strategy import (STRATEGIES, apply_cond5, apply_trigger, intraday_flags,  # noqa: E402
-                      strategy_config, strategy_meta)
+from strategy import (STRATEGIES, apply_cond5, apply_trigger, execution_state,  # noqa: E402
+                      intraday_flags, market_filter_state, strategy_config, strategy_meta)
 import rest_client as api                        # noqa: E402
 import pool_mobile as pm                         # noqa: E402
 import notify_mobile                             # noqa: E402
@@ -61,7 +61,9 @@ class MobileEngine:
         self.strat = strategy_config(cfg.get("strategy"))
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        dr = self.strat.get("deep_open_pct_range") or [-15.0, -10.0]
+        mr = self.strat.get("main_open_pct_range") or [-7.0, -3.0]
+        self.main_range = [float(mr[0]), float(mr[1])] if mr and len(mr) == 2 else None
+        dr = self.strat.get("deep_open_pct_range") or [-10.0, -7.0]
         self.deep_range = [float(dr[0]), float(dr[1])] if dr and len(dr) == 2 else None
         self.calendar: list = []
         self.t_date = self.t1_date = self.t2_date = ""
@@ -77,6 +79,8 @@ class MobileEngine:
         self.deep_hits: list = []
         self.events: list = []
         self.sentiment: dict = {}
+        self.market_filter_cfg = dict(cfg.get("market_filter") or {})
+        self.market_filter = {"risk_off": False, "reasons": [], "label": "正常"}
         self.errors: list = []
         self.phase = ""
         self.phase_time = 0.0
@@ -84,6 +88,7 @@ class MobileEngine:
         self.data_ready = True
         self.state: dict = {}
         self._notify_on = bool(cfg.get("notify", {}).get("enabled", True))
+        notify_mobile.configure(cfg)
 
     # ---------------------------------------------------------- 日期
     def load_calendar(self):
@@ -213,6 +218,7 @@ class MobileEngine:
             self._update_state(res)
             return res
 
+        self.market_filter = market_filter_state(self.sentiment, self.market_filter_cfg)
         for sid, lst in pools.items():
             for cand in lst or []:
                 q = quotes.get(cand.thscode)
@@ -222,13 +228,16 @@ class MobileEngine:
                     apply_cond5(cand, open_price=q["open"], prev_close=q["prev"],
                                 last_price=q["last"], last_pct=q["pct"], cfg_strategy=self.strat)
                     self._apply_zone(cand)
+                    self._execution_gate(cand, q, sid)
                     self._record_zone_hit(cand, res)
                 else:
                     apply_trigger(cand, open_price=q["open"], prev_close=q["prev"],
                                   last_price=q["last"], last_pct=q["pct"],
                                   cfg_strategy=self.strat, strategy_id=sid)
                     if cand.hit:
-                        self._record_strategy_hit(cand, res, sid)
+                        self._execution_gate(cand, q, sid)
+                        if not cand.blocked_reason and cand.execution_state != "pending":
+                            self._record_strategy_hit(cand, res, sid)
         for cand in self.pool:
             self._track_sig(cand)
         res["candidates"] = [c.to_dict() for c in self.pool]
@@ -237,6 +246,8 @@ class MobileEngine:
 
     def _record_strategy_hit(self, cand, res, sid):
         """非低吸反包策略的命中记录（按策略分别累计、按代码去重）。"""
+        if cand.blocked_reason or cand.execution_state == "pending":
+            return
         sets = self._strat_hit_sets.setdefault(sid, set())
         if cand.thscode in sets:
             return
@@ -288,7 +299,7 @@ class MobileEngine:
         if p is None:
             cand.zone, cand.hit = "", False
             return
-        lo, hi = self.strat.get("t_open_pct_range", [-8.0, -5.0])
+        lo, hi = self.main_range or [-7.0, -3.0]
         if lo <= p <= hi:
             cand.zone, cand.hit = "main", True
             return
@@ -297,8 +308,23 @@ class MobileEngine:
             return
         cand.zone, cand.hit = "", False
 
+    def _execution_gate(self, cand, quote, sid):
+        if not cand.hit:
+            cand.execution_state = ""
+            cand.blocked_reason = ""
+            return
+        cand.execution_state = execution_state(cand, quote.get("last"), self.strat)
+        if self.market_filter.get("risk_off"):
+            reasons = self.market_filter.get("reasons") or []
+            cand.blocked_reason = "市场退潮过滤：" + "；".join(reasons)
+            cand.execution_state = "blocked"
+        else:
+            cand.blocked_reason = ""
+
     def _record_zone_hit(self, cand, res: dict):
         zone = cand.zone
+        if cand.blocked_reason:
+            return
         if zone not in ("main", "deep"):
             return
         now = now_str()
@@ -422,15 +448,16 @@ class MobileEngine:
             # 前端按它决定下一次轮询，而不是写死 3 秒
             "next_refresh": getattr(self, "next_refresh", None) or self.cfg.get("interval_seconds", 30),
             "open_range": self.strat.get("t_open_pct_range", [-8, -5]),
-            "zones": {"main": self.strat.get("t_open_pct_range", [-8, -5]),
+            "zones": {"main": self.main_range or [-7, -3],
                       "deep": self.deep_range or [-10, -7],
                       "deep_enabled": bool(self.deep_range)},
             "sentiment": self.sentiment,
+            "market_filter": self.market_filter,
             "sound": bool(self.cfg.get("notify", {}).get("sound", True)),
             "review": {"mode": review_mode, "date": review_date,
                        "hits": review_hits[-100:]},
-            "watch": {"hit": sum(1 for c in self.pool if c.zone == "main"),
-                      "deep": sum(1 for c in self.pool if c.zone == "deep"),
+            "watch": {"hit": sum(1 for c in self.pool if c.zone == "main" and not c.blocked_reason),
+                      "deep": sum(1 for c in self.pool if c.zone == "deep" and not c.blocked_reason),
                       "confirm": sum(1 for c in self.pool if c.sig == "confirm"),
                       "broken": sum(1 for c in self.pool if c.sig == "broken")},
             "events": list(reversed(self.events[-80:])),
@@ -448,12 +475,15 @@ class MobileEngine:
         out = []
         for meta in STRATEGIES:
             sid = meta.get("id")
-            if sid == "sector_lead":
+            if sid in ("sector_lead", "trend_pullback"):
+                unavailable = ("手机端不计算板块资金矩阵（需电脑端在线）"
+                               if sid == "sector_lead" else
+                               "手机端不计算全市场趋势回踩（需电脑端全市场日线）")
                 out.append({**{k: meta.get(k) for k in ("id", "name", "logic", "cond", "trigger",
                                                         "exit", "data", "accent")},
                             "pool_size": 0, "hit_count": 0, "deep_count": 0,
                             "confirm": 0, "broken": 0,
-                            "unavailable": "手机端不计算板块资金矩阵（需电脑端在线）",
+                            "unavailable": unavailable,
                             "validated": bool(meta.get("validated", True)),
                             "evidence": meta.get("evidence") or "",
                             "pool": [], "hits": []})
@@ -613,9 +643,13 @@ def main() -> int:
             return
         cfg = new_cfg
         engine.cfg = cfg
+        notify_mobile.configure(cfg)
         engine.strat = strategy_config(cfg.get("strategy"))
-        dr = engine.strat.get("deep_open_pct_range") or [-15.0, -10.0]
+        mr = engine.strat.get("main_open_pct_range") or [-7.0, -3.0]
+        engine.main_range = [float(mr[0]), float(mr[1])] if mr and len(mr) == 2 else None
+        dr = engine.strat.get("deep_open_pct_range") or [-10.0, -7.0]
         engine.deep_range = [float(dr[0]), float(dr[1])] if dr and len(dr) == 2 else None
+        engine.market_filter_cfg = dict(cfg.get("market_filter") or {})
         interval = max(5, int(cfg.get("interval_seconds", interval)))
         print(f"[设置] 配置已热加载：间隔 {interval}s，主栏 {engine.strat.get('t_open_pct_range')}，"
               f"深水 {engine.strat.get('deep_open_pct_range')}", flush=True)

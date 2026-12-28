@@ -37,8 +37,10 @@ sys.path.insert(0, str(BASE))
 
 from strategy import (Candidate, CycleResult, DailyBar, apply_cond5,  # noqa: E402
                       apply_trigger, evaluate_limit_break, evaluate_sector_lead,
+                      evaluate_trend_pullback,
                       STRATEGIES, strategy_config, strategy_meta,
-                      enrich_with_limit_pool, evaluate_stock, intraday_flags)
+                      enrich_with_limit_pool, evaluate_stock, execution_state,
+                      intraday_flags, market_filter_state)
 from datasource.base import SourceError  # noqa: E402
 from datasource.hithink_source import HithinkSource  # noqa: E402
 from datasource import fallback_sources  # noqa: E402
@@ -64,15 +66,29 @@ def now_local() -> dt.datetime:
     return dt.datetime.now(TZ) if TZ else dt.datetime.now()
 
 
-def beep(ok: bool = True):
+SOUND_MODES = ("off", "soft", "standard", "alert")
+
+
+def normalize_sound_mode(mode) -> str:
+    s = str(mode or "standard").strip().lower()
+    return s if s in SOUND_MODES else "standard"
+
+
+def beep(ok: bool = True, mode: str = "standard"):
+    mode = normalize_sound_mode(mode)
+    if mode == "off":
+        return
+    if mode == "soft":
+        pattern = [(660, 170)] if ok else [(520, 190)]
+    elif mode == "alert":
+        pattern = [(900, 130), (1300, 130), (1800, 220)] if ok else [(700, 150), (500, 150), (700, 180)]
+    else:
+        pattern = [(1200, 200), (1600, 200)] if ok else [(900, 150)]
     if sys.platform == "win32":
         try:
             import winsound
-            if ok:
-                winsound.Beep(1200, 200)
-                winsound.Beep(1600, 200)
-            else:
-                winsound.Beep(900, 150)
+            for freq, ms in pattern:
+                winsound.Beep(freq, ms)
         except Exception:
             pass
     else:
@@ -108,7 +124,8 @@ class ScreenerEngine:
         self.cfg = cfg
         self.strat = strategy_config(cfg.get("strategy"))
         self.config_path = Path(config_path).resolve() if config_path else None
-        self.sound_enabled = bool(cfg.get("sound", True))
+        self.sound_mode = normalize_sound_mode(cfg.get("sound_mode", "standard"))
+        self.sound_enabled = bool(cfg.get("sound", True)) and self.sound_mode != "off"
         self.sound_cli_disabled = False
         self.cache_dir = BASE / cache_dir
         self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -133,7 +150,9 @@ class ScreenerEngine:
         self.hit_code_set = set()
         self.deep_hits: List[dict] = []      # 深水低吸(7~10%)命中时间线
         self.deep_code_set = set()
-        dr = self.strat.get("deep_open_pct_range") or [-15.0, -10.0]
+        mr = self.strat.get("main_open_pct_range") or [-7.0, -3.0]
+        self.main_range = [float(mr[0]), float(mr[1])] if mr and len(mr) == 2 else None
+        dr = self.strat.get("deep_open_pct_range") or [-10.0, -7.0]
         self.deep_range = [float(dr[0]), float(dr[1])] if dr and len(dr) == 2 else None
         self.watch: Dict[str, dict] = {}       # code -> {'confirm','broken'}
         self.events: List[dict] = []           # 承接/走弱事件（含离线回放）
@@ -141,6 +160,8 @@ class ScreenerEngine:
         self.errors: List[str] = []
         self.source_label = ""
         self.sentiment: dict = {}
+        self.market_filter_cfg = dict(cfg.get("market_filter") or {})
+        self.market_filter = {"risk_off": False, "reasons": [], "label": "正常"}
         self.auto_sync_day = ""
         self.data_ready = True            # T-1 数据是否就绪（未就绪时看板保持在线并自动重试同步）
         self.notify = Notifier(cfg.get("notify"))
@@ -234,7 +255,7 @@ class ScreenerEngine:
 
     def _pool_bar_window(self):
         """返回构建策略池所需的本地日线窗口；数据未覆盖 T-1 时返回 None。"""
-        ndays = int(self.strat.get("high_ndays", 30))
+        ndays = max(int(self.strat.get("high_ndays", 30)), 65)  # 趋势回踩需 MA60 + 回调窗口
         dates = [d for d in self.hs.local_distinct_dates(until=self.t1_date)]
         if not dates or dates[-1] < self.t1_date:
             return None
@@ -277,7 +298,8 @@ class ScreenerEngine:
         if not force and cache.exists():
             try:
                 data = json.loads(cache.read_text(encoding="utf-8"))
-                if data.get("t1_date") == self.t1_date and data.get("pools") is not None:
+                if (data.get("t1_date") == self.t1_date and data.get("pools") is not None
+                        and "trend_pullback" in (data.get("pools") or {})):
                     self.pool = [Candidate(**e) for e in data.get("candidates", [])]
                     self.pools = {k: [Candidate(**e) for e in v]
                                   for k, v in (data.get("pools") or {}).items()}
@@ -293,7 +315,7 @@ class ScreenerEngine:
                         self._rebuild_sector_lead_pool()
                     return True
                 if data.get("t1_date") == self.t1_date:
-                    print("[缓存] 旧格式缓存（无多策略池），重新扫描", flush=True)
+                    print("[缓存] 旧格式缓存（无趋势回踩池），重新扫描", flush=True)
             except Exception as e:
                 print(f"[警告] 候选池缓存读取失败({e})，重新扫描", flush=True)
         # 全市场扫描窗口
@@ -349,6 +371,7 @@ class ScreenerEngine:
         页面据此显示「该策略数据暂不可用」，而不是显示 0 只当作"没机会"。
         """
         self._build_limit_break_pool(bars_map)
+        self._build_trend_pullback_pool(bars_map)
         self._build_sector_lead_pool(bars_map)
 
     def _build_limit_break_pool(self, bars_map) -> None:
@@ -382,6 +405,24 @@ class ScreenerEngine:
     def _sector_flow_ready(self) -> bool:
         sf = getattr(self, "_sf_state", None) or {}
         return isinstance(sf.get("resonance"), dict)
+
+    def _build_trend_pullback_pool(self, bars_map) -> None:
+        excl_st = bool(self.cfg.get("exclude_st", True))
+        excl_bj = bool(self.cfg.get("exclude_bj", True))
+        pool = []
+        for code, rows in bars_map.items():
+            name = self.name_map.get(code)
+            if not rows or not name:
+                continue
+            cand = evaluate_trend_pullback(
+                self._bars_from_rows(rows), code, name, self.t1_date, self.t2_date,
+                self.strat, exclude_st=excl_st, exclude_bj=excl_bj)
+            if cand:
+                pool.append(cand)
+        pool.sort(key=lambda c: (c.score, c.t1_amount_yi), reverse=True)
+        self.pools["trend_pullback"] = pool
+        if pool:
+            print(f"[策略] 趋势回踩：候选 {len(pool)} 只", flush=True)
 
     def _build_sector_lead_pool(self, bars_map) -> None:
         """用当前资金先行象限重建 S3 候选池；未就绪时保留原因而不冒充空结果。"""
@@ -713,6 +754,8 @@ class ScreenerEngine:
     def _record_strategy_hit(self, cand: Candidate, res: CycleResult,
                              beep_on_hit: bool, sid: str) -> None:
         """非低吸反包策略的命中记录（按策略分别累计、按代码去重）。"""
+        if cand.blocked_reason or cand.execution_state == "pending":
+            return
         sets = self._strat_hit_sets.setdefault(sid, set())
         if cand.thscode in sets:
             return
@@ -726,7 +769,7 @@ class ScreenerEngine:
         self._persist_hit(rec, sid)
         self._notify_strategy_hit(cand, sid)
         if self._beep_allowed(beep_on_hit):
-            beep(True)
+            beep(True, mode=getattr(self, "sound_mode", "standard"))
 
     def _persist_hit(self, rec: dict, strategy: str, zone: str = "") -> None:
         try:
@@ -751,11 +794,11 @@ class ScreenerEngine:
         notifier.send("hit", title, text, code=cand.thscode)
 
     def _apply_zone(self, cand: Candidate) -> None:
-        """命中区间归属：main=主栏低开5~8%；deep=深水低吸7~10%。"""
+        """命中区间归属：主栏 −7%~−3%，深水 −10%~−7%，合并区间仍为 −10%~−3%。"""
         if cand.open_pct is None:
             cand.zone, cand.hit = "", False
             return
-        lo, hi = self.strat.get("t_open_pct_range", [-8.0, -5.0])
+        lo, hi = self.main_range or [-7.0, -3.0]
         if lo <= cand.open_pct <= hi:
             cand.zone, cand.hit = "main", True
             return
@@ -766,9 +809,25 @@ class ScreenerEngine:
                 return
         cand.zone, cand.hit = "", False
 
+    def _execution_gate(self, cand: Candidate, quote: dict, sid: str) -> None:
+        if not cand.hit:
+            cand.execution_state = ""
+            cand.blocked_reason = ""
+            return
+        cand.execution_state = execution_state(cand, quote.get("last"), self.strat)
+        if self.market_filter.get("risk_off"):
+            reasons = self.market_filter.get("reasons") or []
+            cand.blocked_reason = "市场退潮过滤：" + "；".join(reasons)
+            cand.execution_state = "blocked"
+        else:
+            cand.blocked_reason = ""
+
     def _record_zone_hit(self, cand: Candidate, res: CycleResult,
                          beep_on_hit: bool, zone: str) -> None:
         now = now_str()
+        if cand.blocked_reason:
+            cand.hit_since = None
+            return
         if zone != "main" and cand.thscode in self.hit_code_set:
             self.hit_code_set.discard(cand.thscode)
         if zone != "deep" and cand.thscode in self.deep_code_set:
@@ -786,7 +845,7 @@ class ScreenerEngine:
             self._append_alert_csv(rec, suffix="")
             self._persist_hit(rec, "low_open", "main")
             if self._beep_allowed(beep_on_hit):
-                beep(True)
+                beep(True, mode=getattr(self, "sound_mode", "standard"))
             self._notify("hit", cand)
         else:
             if cand.thscode in self.deep_code_set:
@@ -797,7 +856,7 @@ class ScreenerEngine:
             self._append_alert_csv(rec, suffix="_deep")
             self._persist_hit(rec, "low_open", "deep")
             if self._beep_allowed(beep_on_hit):
-                beep(True)
+                beep(True, mode=getattr(self, "sound_mode", "standard"))
             self._notify("hit", cand)
         cand.hit_since = now
         cand.alert_round = self.cycle_no
@@ -813,6 +872,7 @@ class ScreenerEngine:
             return res
         rows, label, missing = self._collect_quotes()
         self.source_label = label
+        self.market_filter = market_filter_state(self.sentiment, self.market_filter_cfg)
         for sid, lst in pools.items():
             for cand in lst or []:
                 q = rows.get(cand.thscode)
@@ -827,13 +887,16 @@ class ScreenerEngine:
                     if cand.open_price is None:
                         cand.open_pct = None
                     self._apply_zone(cand)
+                    self._execution_gate(cand, q, sid)
                     self._record_zone_hit(cand, res, beep_on_hit, cand.zone)
                 else:
                     apply_trigger(cand, open_price=q["open"], prev_close=q["prev"],
                                   last_price=q["last"], last_pct=q["pct"],
                                   cfg_strategy=self.strat, strategy_id=sid)
                     if cand.hit:
-                        self._record_strategy_hit(cand, res, beep_on_hit, sid)
+                        self._execution_gate(cand, q, sid)
+                        if not cand.blocked_reason and cand.execution_state != "pending":
+                            self._record_strategy_hit(cand, res, beep_on_hit, sid)
         if missing:
             self.errors.append(f"{now_str()} 回放缺 {missing} 只 T 日({self.t_date})K线(数据未覆盖该日)")
         for cand in self.pool:
@@ -846,26 +909,42 @@ class ScreenerEngine:
 
     def _beep_allowed(self, beep_on_hit: bool = True) -> bool:
         return bool(beep_on_hit and getattr(self, "sound_enabled", True)
+                    and getattr(self, "sound_mode", "standard") != "off"
                     and not getattr(self, "sound_cli_disabled", False))
 
-    def set_sound_enabled(self, enabled: bool) -> bool:
-        """运行时切换提示音，并原子写回 config.json 的 sound 字段。"""
-        allowed = bool(enabled) and not bool(getattr(self, "sound_cli_disabled", False))
-        with self._lock:
-            self.sound_enabled = allowed
-            self.cfg["sound"] = allowed
-            if getattr(self, "state", None):
-                self.state["sound"] = allowed
+    def _persist_sound_config(self) -> None:
         cfg_path = getattr(self, "config_path", None)
-        if cfg_path is not None:
-            try:
-                tmp = cfg_path.with_name(cfg_path.name + ".tmp")
-                tmp.write_text(json.dumps(self.cfg, ensure_ascii=False, indent=2) + "\n",
-                               encoding="utf-8", newline="\n")
-                tmp.replace(cfg_path)
-            except Exception as e:  # noqa: BLE001 - 写盘失败不应阻断运行时开关
-                self.errors.append(f"{now_str()} 声音设置保存失败: {e}")
-        return allowed
+        if cfg_path is None:
+            return
+        try:
+            tmp = cfg_path.with_name(cfg_path.name + ".tmp")
+            tmp.write_text(json.dumps(self.cfg, ensure_ascii=False, indent=2) + "\n",
+                           encoding="utf-8", newline="\n")
+            tmp.replace(cfg_path)
+        except Exception as e:  # noqa: BLE001
+            self.errors.append(f"{now_str()} 声音设置保存失败: {e}")
+
+    def set_sound_mode(self, mode: str) -> str:
+        """切换 off/soft/standard/alert 并原子写回配置。"""
+        mode = normalize_sound_mode(mode)
+        if getattr(self, "sound_cli_disabled", False):
+            mode = "off"
+        with self._lock:
+            self.sound_mode = mode
+            self.sound_enabled = mode != "off"
+            self.cfg["sound_mode"] = mode
+            self.cfg["sound"] = self.sound_enabled
+            if getattr(self, "state", None):
+                self.state["sound"] = self.sound_enabled
+                self.state["sound_mode"] = mode
+        self._persist_sound_config()
+        return mode
+
+    def set_sound_enabled(self, enabled: bool) -> bool:
+        """兼容旧 on/off API。"""
+        cur = getattr(self, "sound_mode", "standard")
+        mode = "off" if not enabled else (cur if cur != "off" else "standard")
+        return self.set_sound_mode(mode) != "off"
 
     def _append_alert_csv(self, rec: dict, suffix: str = "") -> None:
         if not self.cfg.get("log_file", True):
@@ -946,12 +1025,12 @@ class ScreenerEngine:
             print(f"{GREEN}✅ 承接确认 {cand.name}({cand.thscode}) 现价{cand.last_price} 收复开盘价 {cand.open_price}{RESET}",
                   flush=True)
             if self._beep_allowed(True):
-                beep(True)
+                beep(True, mode=getattr(self, "sound_mode", "standard"))
         elif etype == "broken":
             print(f"{YELLOW}⚠ 走弱预警 {cand.name}({cand.thscode}) 现价{cand.last_price}"
                   f"({cand.last_pct:+.2f}% 较开盘再跌){RESET}", flush=True)
             if self._beep_allowed(True):
-                beep(False)
+                beep(False, mode=getattr(self, "sound_mode", "standard"))
 
     def _track_sig(self, cand: Candidate) -> None:
         """P2 日内状态机：命中股在盘中按报价演变 承接确认/走弱预警。"""
@@ -1003,21 +1082,23 @@ class ScreenerEngine:
             "pool_size": res.pool_size, "interval": self.cfg.get("interval_seconds", 30),
             "sound": bool(getattr(self, "sound_enabled", True)
                           and not getattr(self, "sound_cli_disabled", False)),
+            "sound_mode": getattr(self, "sound_mode", "standard"),
             "strategies": self._strategy_state(),
             # 口径说明：电脑端是本地全市场日线扫描，手机端只用 T-1 涨停池∪炸板池做种子，
             # 两边候选数量天然不同，页面要把来源标出来（见 mobile/live_mobile.py 同名键）
             "pool_source": "全市场日线扫描",
             "open_range": self.strat.get("t_open_pct_range", [-8, -5]),
             "sentiment": self.sentiment,
+            "market_filter": self.market_filter,
             "sector_flow": self.sector_state_min(),
             "zones": {
-                "main": self.strat.get("t_open_pct_range", [-8, -5]),
+                "main": self.main_range or [-7, -3],
                 "deep": self.deep_range or [-10, -7],
                 "deep_enabled": bool(self.deep_range),
             },
             "watch": {
-                "hit": sum(1 for c in self.pool if c.zone == "main"),
-                "deep": sum(1 for c in self.pool if c.zone == "deep"),
+                "hit": sum(1 for c in self.pool if c.zone == "main" and not c.blocked_reason),
+                "deep": sum(1 for c in self.pool if c.zone == "deep" and not c.blocked_reason),
                 "confirm": sum(1 for c in self.pool if c.sig == "confirm"),
                 "broken": sum(1 for c in self.pool if c.sig == "broken"),
             },
@@ -1188,6 +1269,7 @@ def main() -> int:
     engine.sound_cli_disabled = bool(args.no_sound)
     if args.no_sound:
         engine.sound_enabled = False
+        engine.sound_mode = "off"
     web = None
     if cfg.get("web", {}).get("enabled", True) and not args.no_web and not args.as_of:
         from web.dashboard import start_dashboard

@@ -3,8 +3,10 @@
   'use strict';
   var KEY = 'yaogu.theme';
   var SOUND_KEY = 'yaogu.sound';
+  var SOUND_MODE_KEY = 'yaogu.soundMode';
   var DARK = 'dark';
   var LIGHT = 'light';
+  var soundMode = 'standard';
   var soundEnabled = true;
 
 
@@ -21,7 +23,7 @@
     var cs = document.getElementById('metaColorScheme');
     if (cs) cs.setAttribute('content', dark ? DARK : LIGHT);
     var tc = document.getElementById('metaThemeColor');
-    if (tc) tc.setAttribute('content', dark ? '#070a0f' : '#f7f5f1');
+    if (tc) tc.setAttribute('content', dark ? '#080b0f' : '#eef1ef');
     try { document.documentElement.style.colorScheme = dark ? DARK : LIGHT; } catch (e) { /* 老 WebView */ }
     links().forEach(function (l) {
       // 用 media 开关：带 `media="not all"` 的样式表会被预加载但不生效，切换瞬间生效
@@ -67,34 +69,48 @@
 
   // ---------------- 声音提醒 ----------------
   // 浏览器本地偏好 + PC 引擎 runtime/config 双通道；关闭后网页 beep 与服务端 winsound 都不响。
-  function soundStored() {
-    try { return localStorage.getItem(SOUND_KEY) !== '0'; } catch (e) { return true; }
+  function normalizeSoundMode(mode) {
+    return (mode === 'off' || mode === 'soft' || mode === 'standard' || mode === 'alert')
+      ? mode : 'standard';
   }
 
-  function soundUi(on) {
+  function soundStoredMode() {
+    try {
+      var m = localStorage.getItem(SOUND_MODE_KEY);
+      if (m) return normalizeSoundMode(m);
+      return localStorage.getItem(SOUND_KEY) === '0' ? 'off' : 'standard';
+    } catch (e) { return 'standard'; }
+  }
+
+  function soundUi(mode) {
     var seg = document.getElementById('soundSeg');
     if (!seg) return;
-    Array.prototype.forEach.call(seg.querySelectorAll('button[data-sound]'), function (b) {
-      b.classList.toggle('on', (b.getAttribute('data-sound') === '1') === on);
+    Array.prototype.forEach.call(seg.querySelectorAll('button[data-sound-mode]'), function (b) {
+      b.classList.toggle('on', b.getAttribute('data-sound-mode') === mode);
     });
   }
 
-  function soundApply(on, save) {
-    soundEnabled = !!on;
+  function soundApply(mode, save) {
+    soundMode = normalizeSoundMode(mode);
+    soundEnabled = soundMode !== 'off';
     if (save) {
-      try { localStorage.setItem(SOUND_KEY, soundEnabled ? '1' : '0'); } catch (e) { /* 忽略 */ }
+      try {
+        localStorage.setItem(SOUND_MODE_KEY, soundMode);
+        localStorage.setItem(SOUND_KEY, soundEnabled ? '1' : '0');
+      } catch (e) { /* 忽略 */ }
     }
-    soundUi(soundEnabled);
+    soundUi(soundMode);
   }
 
-  function soundSync(on) {
-    soundApply(on, true);
-    var url = '/api/sound?on=' + (soundEnabled ? '1' : '0');
+  function soundSyncMode(mode) {
+    soundApply(mode, true);
+    var url = '/api/sound?mode=' + encodeURIComponent(soundMode);
     fetch(url, { cache: 'no-store' })
       .then(function (r) { return r.json(); })
       .then(function (d) {
-        if (d && d.ok && typeof d.sound === 'boolean' && d.sound !== soundEnabled) {
-          soundApply(d.sound, true);             // 例如引擎带 --no-sound，以服务端为准
+        if (d && d.ok) {
+          var m = d.sound_mode || (d.sound === false ? 'off' : soundMode);
+          if (normalizeSoundMode(m) !== soundMode) soundApply(m, true);  // 如 --no-sound 以服务端为准
         }
       })
       .catch(function () { /* 联调模式或离线时保留浏览器偏好 */ });
@@ -102,7 +118,9 @@
 
   window.__sound = {
     get: function () { return soundEnabled; },
-    set: function (on) { soundSync(!!on); }
+    getMode: function () { return soundMode; },
+    set: function (on) { soundSyncMode(on ? 'standard' : 'off'); },
+    setMode: soundSyncMode
   };
 
   // ---------------- 设置面板 ----------------
@@ -202,12 +220,12 @@
   }
 
   function initSound() {
-    soundApply(soundStored(), false);
+    soundApply(soundStoredMode(), false);
     var seg = document.getElementById('soundSeg');
     if (seg) {
-      Array.prototype.forEach.call(seg.querySelectorAll('button[data-sound]'), function (b) {
+      Array.prototype.forEach.call(seg.querySelectorAll('button[data-sound-mode]'), function (b) {
         b.addEventListener('click', function () {
-          soundSync(b.getAttribute('data-sound') === '1');
+          soundSyncMode(b.getAttribute('data-sound-mode'));
         });
       });
     }
@@ -215,7 +233,9 @@
     fetch('/api/sound', { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) {
-        if (d && d.ok && typeof d.sound === 'boolean') soundApply(d.sound, true);
+        if (d && d.ok) {
+          soundApply(d.sound_mode || (d.sound === false ? 'off' : soundStoredMode()), true);
+        }
       })
       .catch(function () { /* 联调服务无引擎时继续用本地偏好 */ });
   }
@@ -252,7 +272,7 @@
 
   // 尽早切一次，避免深色用户看到浅色闪屏
   apply(fromQuery() || stored());
-  soundApply(soundStored(), false);
+  soundApply(soundStoredMode(), false);
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);
   } else {

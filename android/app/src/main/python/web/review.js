@@ -267,6 +267,28 @@
     return section('4.6', '连板梯队', '', body);
   }
 
+  function buildReviewNav() {
+    const nav = el('rvNav');
+    if (!nav) return;
+    const sections = Array.from(el('rvFlow').querySelectorAll('.rv-sec'))
+      .concat([el('rvHoldings'), el('rvHits')])
+      .filter(Boolean);
+    const items = [];
+    sections.forEach((sec, i) => {
+      const title = sec.querySelector('.rv-sec-title');
+      if (!title) return;
+      if (!sec.id) sec.id = 'rv-sec-' + (i + 1);
+      const no = sec.querySelector('.rv-no');
+      items.push({ id: sec.id, name: title.textContent || ('章节 ' + (i + 1)), no: no ? no.textContent : String(i + 1) });
+    });
+    nav.innerHTML = '<div class="rv-nav-title">复盘章节</div>' + items.map((x) =>
+      '<button type="button" data-target="' + esc(x.id) + '"><span>' + esc(x.no) + '</span>' + esc(x.name) + '</button>').join('');
+    nav.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+      const target = el(b.getAttribute('data-target'));
+      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }));
+  }
+
   /* ------------------------------------------------------------------ 渲染 */
   function render(d) {
     state.data = d;
@@ -289,6 +311,7 @@
       n.classList.add('clickable');
       n.addEventListener('click', () => { location.href = '/stock?q=' + encodeURIComponent(code); });
     });
+    buildReviewNav();
 
     const mainName = ((d.rotation || {}).main || {}).name;
     if (!mainName && state.retry < 8) {

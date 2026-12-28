@@ -18,6 +18,37 @@ HERE = pathlib.Path(__file__).resolve().parent
 # 浅色 → 深色
 INV = {
     "#ffffff": "#0f141c",
+    # —— 第一套行情工作台：浅色中性底/青蓝交互 ——
+    "#eef1ef": "#080b0f",
+    "#e6ebea": "#0b1017",
+    "#f6f8f7": "#121b22",
+    "#e9eeed": "#18232c",
+    "#d9e1e0": "#202c35",
+    "#e7eceb": "#1a252e",
+    "#14212b": "#eef3f6",
+    "#52616b": "#a1afb9",
+    "#85929a": "#6d7e89",
+    "#168c9b": "#f2b544",
+    "#20a4b3": "#ffd069",
+    "#df4b52": "#ff5d64",
+    "#17986a": "#35d19a",
+    "#c48319": "#f2b544",
+    # —— 研究简报混合主题：暖纸/朱红/藏蓝 → 黑曜石/琥珀 ——
+    "#f1eee6": "#080b0f",
+    "#ebe7dc": "#0b1017",
+    "#fbfaf6": "#0f141b",
+    "#f4f1e8": "#121b22",
+    "#e7e2d7": "#18232c",
+    "#cbc5b7": "#202c35",
+    "#ded9cc": "#1a252e",
+    "#172126": "#eef3f6",
+    "#566267": "#a1afb9",
+    "#7f888a": "#6d7e89",
+    "#245f83": "#f2b544",
+    "#347ca5": "#ffd069",
+    "#cf4a38": "#ff5d64",
+    "#2c7b64": "#35d19a",
+    "#b38127": "#f2b544",
     # —— 微暖纸色系（去 AI 味那版）——
     "#f7f5f1": "#070a0f",   # --bg
     "#efece6": "#0b1017",   # --bg-soft
@@ -92,6 +123,14 @@ RGBA = [
     (r"rgba\(\s*225\s*,\s*29\s*,\s*51\s*,\s*([\d.]+)\s*\)", r"rgba(255, 84, 104, \1)"),
     (r"rgba\(\s*13\s*,\s*155\s*,\s*108\s*,\s*([\d.]+)\s*\)", r"rgba(22, 199, 132, \1)"),
     (r"rgba\(\s*199\s*,\s*119\s*,\s*0\s*,\s*([\d.]+)\s*\)", r"rgba(255, 176, 32, \1)"),
+    (r"rgba\(\s*36\s*,\s*95\s*,\s*131\s*,\s*([\d.]+)\s*\)", r"rgba(242, 181, 68, \1)"),
+    (r"rgba\(\s*22\s*,\s*140\s*,\s*155\s*,\s*([\d.]+)\s*\)", r"rgba(242, 181, 68, \1)"),
+    (r"rgba\(\s*223\s*,\s*75\s*,\s*82\s*,\s*([\d.]+)\s*\)", r"rgba(255, 93, 100, \1)"),
+    (r"rgba\(\s*23\s*,\s*152\s*,\s*106\s*,\s*([\d.]+)\s*\)", r"rgba(53, 209, 154, \1)"),
+    (r"rgba\(\s*196\s*,\s*131\s*,\s*25\s*,\s*([\d.]+)\s*\)", r"rgba(242, 181, 68, \1)"),
+    (r"rgba\(\s*207\s*,\s*74\s*,\s*56\s*,\s*([\d.]+)\s*\)", r"rgba(255, 93, 100, \1)"),
+    (r"rgba\(\s*44\s*,\s*123\s*,\s*100\s*,\s*([\d.]+)\s*\)", r"rgba(53, 209, 154, \1)"),
+    (r"rgba\(\s*179\s*,\s*129\s*,\s*39\s*,\s*([\d.]+)\s*\)", r"rgba(242, 181, 68, \1)"),
     # 新样式表里的暖色投影：深色下改成纯黑投影
     (r"rgba\(\s*28\s*,\s*24\s*,\s*16\s*,\s*([\d.]+)\s*\)", r"rgba(0, 0, 0, \1)"),
 ]
@@ -99,13 +138,22 @@ RGBA = [
 HEADER = "/* 由 web/build_dark_theme.py 生成：深色主题（浅色 stock.css / 雷达内联样式的反向映射） */\n"
 
 TAIL = """
-/* ===== 深色主题兜底：亮底深字，避免「深字压深底」看不清 ===== */
+/* ===== 黑曜石终端：深色令牌覆盖 + 琥珀交互色 ===== */
+:root {
+  --bg: #080b0f; --bg-soft: #0b1017;
+  --panel: #0f141b; --panel-2: #121b22; --panel-3: #18232c;
+  --line: #202c35; --line-soft: #1a252e;
+  --text: #eef3f6; --text-dim: #a1afb9; --text-mute: #6d7e89;
+  --accent: #f2b544; --accent-2: #ffd069; --accent-weak: rgba(242,181,68,.12);
+  --up: #ff5d64; --down: #35d19a; --good: #35d19a; --bad: #ff5d64; --warn: #f2b544;
+  --chart-grid: #1c2832; --chart-zero: #2b3a45; --chart-axis: #70818d; --chart-ink: #d8e4ea;
+}
 .nav-btn.on,
 .seg button.on {
-  color: #04141c !important;
-  background: linear-gradient(135deg, #22d3ee, #61e6c9) !important;
+  color: #17130b !important;
+  background: linear-gradient(135deg, #f2b544, #ffd069) !important;
   border-color: transparent !important;
-  box-shadow: 0 2px 10px -6px rgba(34, 211, 238, .55) !important;
+  box-shadow: 0 2px 10px -6px rgba(242, 181, 68, .55) !important;
 }
 """
 
